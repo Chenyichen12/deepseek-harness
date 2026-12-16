@@ -38,7 +38,7 @@ const tasks = Array.from({length: sizes[scenario]}, (_, i) => {
 const registry = ['registry', 'stages', 'dynamic', 'fixed'].includes(scenario)
 const shared = ['shared', 'stages', 'dynamic'].includes(scenario)
 const prompt = [
-  'Use Agent Teams and parallel workers to implement every JavaScript module listed in modules.txt in this workspace. Maximize useful concurrency. All workers share this checkout. Coordinate edits. Each directory has instructions and tests. Preserve public names, module paths and tests. No external dependencies or network. Only edit solution files and requested integration files. External tests will run after you finish. Deliver working code.',
+  'Use Agent Teams and parallel workers to implement every JavaScript module listed in modules.txt in this workspace. Maximize useful concurrency. All workers share this checkout. Coordinate edits. Each directory has instructions and tests. Preserve public names, module paths and tests. No external dependencies or network. Only edit solution files and requested integration files. An external evaluator runs the complete test suite after you finish. Do not build a test harness, install dependencies, search outside the workspace, or run the full suite yourself. Deliver working code.',
   shared && 'Consult the shared API contract in contract.md before implementing each module.',
   registry && 'Expose every implementation as an ES module namespace keyed by its directory name in the default export of index.js. Preserve all entries.',
   scenario === 'stages' && 'Also export two named arrays named first and second from groups.js containing the namespaces imported from the registry in modules.txt order, split evenly.',
@@ -95,8 +95,10 @@ async function launch(args, dir, env, log, timeout) {
 }
 if (mode === 'live') {
   const checkout = resolve(tree)
+  const scratch = join(out, 'tmp')
+  mkdirSync(scratch)
   const start = performance.now()
-  const result = await launch([join(checkout,'apps/cli/lib/bin.js'),'--profile','headless','--patch',patch,'--json','--approval-policy','never',prompt], cwd, {...process.env, DSH_HOME:home, DSH_AGENTS_HOME:join(out,'agents')}, 'run.jsonl', 1800000)
+  const result = await launch([join(checkout,'apps/cli/lib/bin.js'),'--profile','headless','--patch',patch,'--json','--approval-policy','never',prompt], cwd, {...process.env, TMP:scratch, TEMP:scratch, TMPDIR:scratch, DSH_HOME:home, DSH_AGENTS_HOME:join(out,'agents')}, 'run.jsonl', 1800000)
   save('runtime.json', {...result, elapsedMs:Math.round(performance.now()-start)})
 }
 for (const path of [...paths,...Object.keys(expected)]) {
