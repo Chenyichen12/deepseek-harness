@@ -1079,14 +1079,14 @@ it('updates the Lead goal, write hotspots and resource history from the live boa
     for (const name of ['b', 'c', 'd', 'e']) {
       await board.createTask(agent, { subject: 'Module ' + name, description: name, writeScopes: ['src/' + name] })
     }
-    await board.schedule(agent, 'start', undefined, 'Deliver five modules', ['Prepare modules'])
+    await board.schedule(agent, 'start', undefined, 'Deliver five modules', ['Prepare modules: verify scope'])
     await board.schedule(agent, 'pause')
     await showSharedTasksSection(page)
     const section = page.locator('[data-session-panel-section="team-resources"]')
     await section.getByText(/0\/5 · Resources 5/u).first().click()
     const view = section.locator('[data-team-overview]')
     await view.getByText('Deliver five modules', { exact: true }).waitFor()
-    await view.getByRole('button', { name: 'Prepare modules' }).waitFor()
+    await view.getByRole('button', { name: 'Prepare modules: verify scope' }).waitFor()
     await view.getByText('Write hotspots 1', { exact: true }).waitFor()
     await board.updateTask(agent, { action: 'edit', taskId: first.id, expectedRevision: owner.revision, writeScopes: ['src/a'] })
     await view.getByText('Write hotspots 1', { exact: true }).waitFor({ state: 'detached' })

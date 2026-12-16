@@ -181,7 +181,7 @@ describe('Resource overview', () => {
       },
       activity: [{ seq: 1, status: 'running' }],
       tasks: [
-        { ...baseTask, creatorName: 'lead', phase: 'Design', output: 'Interface ready' },
+        { ...baseTask, creatorName: 'lead', phase: 'Design: ready', output: 'Interface ready' },
         { ...baseTask, id: TASK_2, subject: 'Test the worker', status: 'pending', parentTaskId: TASK_1, creatorName: 'reviewer' },
       ],
       resources: [{

@@ -18,7 +18,7 @@ import type { TeamTaskId } from './types.ts'
 import { assertTaskGraphCandidate } from './task-graph.ts'
 import { DEFAULT_WRITE_HOTSPOT_THRESHOLD, diagnose } from './diagnostics.ts'
 import { access, resourceId, resources } from './resources.ts'
-import { projectTaskView } from './task-view.ts'
+import { milestoneFor, projectTaskView } from './task-view.ts'
 
 const nonNegativeSafeInteger = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const positiveSafeInteger = nonNegativeSafeInteger.min(1)
@@ -292,7 +292,11 @@ function buildTeamProjection(state: TeamProjectionState): TeamProjection {
     }),
     tasks: state.tasks
       .filter(task => task.status !== 'deleted')
-      .map(task => projectTaskView(state, task)),
+      .map((task) => {
+        const view = projectTaskView(state, task)
+        const milestone = milestoneFor(state.schedule?.plan, task.phase)
+        return milestone ? { ...view, phase: milestone } : view
+      }),
     ...state.failure === undefined ? {} : { failure: state.failure },
   }
 }
