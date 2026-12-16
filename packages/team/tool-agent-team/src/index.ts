@@ -4,10 +4,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SubagentError } from '@deepseek-ai/dsh-subagent'
-import type { TeamTaskId, TeamTaskView } from '@deepseek-ai/dsh-agent-team'
+import type { TeamLeadEvent, TeamTaskId, TeamTaskView } from '@deepseek-ai/dsh-agent-team'
 import { defineTool, ToolArgsError, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
-import type { InferValue, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
+import type { InferValue, ParameterSchemaSpec, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
 /** Cordis plugin name. */
@@ -29,7 +29,7 @@ const TEAM_POLICY = `Agent Teams is available in this session.
 
 Anyone may create tasks. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers share access. The graph orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
 
-The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. While work runs, call team_schedule_wait alone. Do not poll workers or the board. Advance the plan at milestones and exceptions. On Resource hold review, inspect the holder, actual waits and unlocks in team_graph. Preview alternatives with team_graph_plan. Adjust pending work or ask the owner to narrow access safely. Never revoke a worker's active access. Split remaining work only where independent. A single integration owner or continued serialization may fit better. Verify outputs before team_schedule_finish.
+The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. While work runs, call team_schedule_wait alone. Do not poll workers or the board. Handle one event at a time in queue order. Use event.kind and the returned strategy.action and strategy.tools to decide what to do. Check the current graph before changing it and preview alternatives with team_graph_plan. Never revoke a worker's active access. Let unrelated workers continue. Finish handling the event before waiting again. Address incoming messages when inputPending is true. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
 
 Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. After last use, edit to release finished scopes. Publish stable outputs before releasing writes so others can safely consume them. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.`
 
@@ -51,6 +51,18 @@ const READS = {
 const IDS = { type: 'array', required: true, items: { type: 'string' } } as const
 const STATUS = { type: 'string', required: true, enum: ['pending', 'dispatching', 'failed', 'in_progress', 'completed', 'deleted'] } as const
 const COUNT = { type: 'integer', required: true } as const
+const TEXT = { type: 'string', required: true } as const
+const CONFLICTS = {
+  type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+    resource: TEXT, taskId: TEXT, owner: TEXT, access: { ...TEXT, enum: ['read', 'write'] },
+  } },
+} as const
+const GRAPH_HOLD = {
+  type: 'object', additionalProperties: false, properties: {
+    resource: TEXT, heldMs: COUNT, oldestWaitMs: COUNT,
+    waiterMs: COUNT, waiting: COUNT, reviewed: { type: 'boolean', required: true },
+  },
+} as const
 const GRAPH_ACCESS = { type: 'string', enum: ['read', 'current', 'write'] } as const
 const GRAPH_SUMMARY = {
   type: 'object', required: true, additionalProperties: false, properties: {
@@ -64,6 +76,42 @@ const RESOURCE_VIEW = {
     id: { type: 'string', required: true }, resource: { ...RESOURCE, required: true },
     readers: IDS, writers: IDS, waitingReaders: IDS, waitingWriters: IDS,
   },
+} as const
+
+function leadEvent<const K extends TeamLeadEvent['kind'], const P extends ParameterSchemaSpec>(kind: K, fields: P) {
+  return {
+    type: 'object', additionalProperties: false,
+    properties: { kind: { ...TEXT, const: kind }, sequence: COUNT, ...fields },
+  } as const
+}
+
+const LEAD_EVENT = {
+  required: true, oneOf: [
+    leadEvent('milestone_completed', { milestone: TEXT }),
+    leadEvent('resource_cycle', { taskIds: IDS }),
+    leadEvent('write_hotspot', { resource: TEXT, writers: IDS }),
+    leadEvent('task_failed', { taskId: TEXT }),
+    leadEvent('resource_hold_review', {
+      taskId: TEXT, hold: { ...GRAPH_HOLD, required: true }, availableSlots: COUNT, unlocks: COUNT, minMs: COUNT, budgetMs: COUNT,
+    }),
+    leadEvent('worker_escalation', { taskId: TEXT, reason: TEXT, conflicts: { ...CONFLICTS, required: true } }),
+    leadEvent('schedule_blocked', { reason: TEXT }),
+    leadEvent('schedule_review', {}),
+    leadEvent('schedule_paused', { reason: { type: 'string' } }),
+  ],
+} as const
+
+const WAIT_FIELDS = { status: TEXT, revision: COUNT } as const
+const WAIT_RESULT = {
+  oneOf: [
+    { type: 'object', additionalProperties: false, properties: {
+      ...WAIT_FIELDS, inputPending: { type: 'boolean', required: true, const: false }, event: LEAD_EVENT,
+      strategy: { type: 'object', required: true, additionalProperties: false, properties: { action: TEXT, tools: IDS } },
+    } },
+    { type: 'object', additionalProperties: false, properties: {
+      ...WAIT_FIELDS, inputPending: { type: 'boolean', required: true, const: true },
+    } },
+  ],
 } as const
 
 /** One shared task, matching the public `TeamTaskView`. */
@@ -82,10 +130,7 @@ const TASK_VIEW_SCHEMA = {
     output: { type: 'string' }, phase: { type: 'string' },
     creatorName: { type: 'string' }, parentTaskId: { type: 'string' },
     reads: READS, writes: DECLARATIONS,
-    conflicts: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
-      resource: { type: 'string', required: true }, taskId: { type: 'string', required: true },
-      owner: { type: 'string', required: true }, access: { type: 'string', required: true },
-    } } },
+    conflicts: CONFLICTS,
     writeScopes: { type: 'array', required: true, items: { type: 'string' } },
     ready: { type: 'boolean', required: true },
     writeScopeWarnings: { type: 'array', required: true, items: { type: 'string' } },
@@ -182,7 +227,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   })
   ctx.effect(() => tools.register(defineTool({
     name: 'team_graph', host: 'independent',
-    description: 'Inspect tasks and edges from prerequisite to dependent. Shared cycle labels flag deadlocks. Each hold highlights one resource. waiterMs sums current wait durations. reviewed means the Lead was notified.',
+    description: 'Inspect tasks and edges from prerequisite to dependent. Shared cycle labels flag deadlocks. Each hold highlights one resource. waiterMs sums current wait durations. reviewed means the scheduler queued a review.',
     parameters: {
       task_id: { type: 'string', description: 'Focus on this task. Omit when filtering by resource.' },
       resource: { ...RESOURCE, description: 'Focus on overlapping scopes.' },
@@ -195,10 +240,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         id: { type: 'string', required: true }, revision: COUNT, status: STATUS, owner: { type: 'string' },
         ready: { type: 'boolean', required: true }, blockers: COUNT, dependents: COUNT, unlocks: COUNT,
         cycle: { type: 'string' }, access: GRAPH_ACCESS, request: GRAPH_ACCESS,
-        hold: { type: 'object', additionalProperties: false, properties: {
-          resource: { type: 'string', required: true }, heldMs: COUNT, oldestWaitMs: COUNT,
-          waiterMs: COUNT, waiting: COUNT, reviewed: { type: 'boolean', required: true },
-        } },
+        hold: GRAPH_HOLD,
       } } },
       edges: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
         from: { type: 'string', required: true }, to: { type: 'string', required: true },
@@ -375,22 +417,20 @@ export function apply(ctx: Context, config: Config = {}): void {
   })), 'tool-agent-team.team_task_update')
   ctx.effect(() => tools.register(defineTool({
     name: 'team_schedule_wait', host: 'independent',
-    description: 'Lead only. Wait for a decision event or incoming message without polling. Call alone while dispatch runs.',
+    description: 'Lead only. Call alone to wait for the oldest queued event and its strategy. Handle one event before waiting again. Direct messages and user input interrupt the wait without consuming an event.',
     parameters: {},
-    output: jsonOutput({ type: 'object', additionalProperties: false, properties: {
-      status: { type: 'string', required: true }, revision: { type: 'integer', required: true },
-      inputPending: { type: 'boolean', required: true },
-    } }),
+    output: jsonOutput(WAIT_RESULT),
     async execute(_args, exec) {
       return ctx.agentTeams.wait(callingAgent(exec.agent, 'team_schedule_wait'), exec.signal)
     },
   })), 'tool-agent-team.team_schedule_wait')
   for (const operation of [...CONTROLS, 'status'] as const) {
     const name = 'team_schedule_' + operation
+    let description = 'Lead only: ' + operation + ' automatic dispatch. Finish requires the reviewed revision.'
+    if (operation === 'status') description = 'Inspect automatic dispatch and current tree capacity.'
+    if (operation === 'finish') description = 'Lead only. Verify the outputs after receiving schedule_review, then finish with its revision.'
     ctx.effect(() => tools.register(defineTool({
-      name, host: 'independent',
-      description: operation === 'status' ? 'Inspect automatic dispatch and current tree capacity.'
-        : 'Lead only: ' + operation + ' automatic dispatch. Finish requires the reviewed revision.',
+      name, host: 'independent', description,
       parameters: {
         revision: { type: 'integer', description: 'Reviewed schedule revision for finish.' },
         ...((operation === 'start' || operation === 'resume') && {

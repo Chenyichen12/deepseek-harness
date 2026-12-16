@@ -10,6 +10,7 @@ import type { ResourceHoldTracker } from './graph/holds.ts'
 import { retainsOnlyGrantedAccess } from './graph/narrow.ts'
 import { TeamError } from './error.ts'
 import type { TeamJournal } from './journal.ts'
+import type { WorkerSignal } from './lead/decisions.ts'
 import type { TeamState } from './projection.ts'
 import { assertTaskGraphCandidate, TeamTaskGraphError } from './task-graph.ts'
 import type { TeamTaskGraphViolation } from './task-graph.ts'
@@ -55,18 +56,19 @@ const TASK_GRAPH_ERROR_CODES: Record<TeamTaskGraphViolation, string> = {
 
 /** Owns Team task limits, authorization, transitions, and derived views. */
 export class TeamTaskBoard {
-  private readonly reported = new WeakMap<TeamTaskSnapshot, string>()
   private readonly waitCycles = new WeakMap<Agent, Set<string>>()
 
   /**
    * @param ctx - subagent discovery for task assignees.
    * @param journal - authoritative Lead-log transaction owner.
    * @param maxTasks - maximum non-deleted tasks retained by one Team.
+   * @param publish - route confirmed escalation and cycle evidence to this root's decisions.
    */
   constructor(
     private readonly ctx: Context,
     private readonly journal: TeamJournal,
     private readonly maxTasks: number,
+    private readonly publish: (root: Agent, signal: WorkerSignal) => void,
   ) {}
 
   private state(root: Agent) {
@@ -315,20 +317,11 @@ export class TeamTaskBoard {
           const reason = requiredText(request.description ?? '', 'description', 16_384)
           const wait = state.waits?.find(w => w.taskId === current.id && w.revision === current.revision)
           const blockers = wait ? new DependencyIndex(state.tasks, state.waits).conflicts(current, { ...current, ...wait }) : []
-          if (!blockers.length) {
+          if (!wait || !blockers.length) {
             throw new TeamError('No unresolved resource wait. Retry the requested edit if needed.', 'TEAM_TASK_INVALID_TRANSITION')
           }
-          const key = JSON.stringify(blockers)
-          if (this.reported.get(current) !== key) {
-            this.ctx.subagents.rootOf(caller)
-            root.steer(createUserMessage({
-              source: { kind: 'team-notice', teamId: state.id },
-              content: [{ type: 'text', text: 'Resource negotiation failed for ' + current.id +
-                '. Coordinate the waiting tasks. Blockers: ' + key + '. Worker report: ' + reason }],
-            }))
-            this.reported.set(current, key)
-            this.ctx.logger.info('team/escalation ' + JSON.stringify({ teamId: state.id, taskId: current.id, blockers }))
-          }
+          this.ctx.subagents.rootOf(caller)
+          this.publish(root, { kind: 'worker_escalation', taskId: current.id, conflicts: blockers, reason, wait })
           return projectTaskView(state, current)
         }
         case 'complete':
@@ -454,7 +447,9 @@ export class TeamTaskBoard {
       if (previous?.has(key)) continue
       const text = 'Resource wait cycle among ' + members.join(', ') +
         '. Inspect team_graph and coordinate with send_message. Stop safely before yielding with revised declarations.'
-      for (const id of new Set([root.id, ...cycle.flatMap(t => t.ownerId ? [t.ownerId] : [])])) {
+      this.publish(root, { kind: 'resource_cycle', taskIds: members })
+      for (const id of new Set(cycle.flatMap(t => t.ownerId ? [t.ownerId] : []))) {
+        if (id === root.id) continue
         this.ctx.agents.get(id)?.steer(createUserMessage({
           source: { kind: 'team-notice', teamId: state.id }, content: [{ type: 'text', text }],
         }))

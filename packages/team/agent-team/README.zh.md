@@ -80,13 +80,43 @@ Lead 可以在启动或恢复调度时通过 `plan` 设置有序且互不重复�
 
 Lead 通过 `team_schedule_wait` 等待阶段完成、决策请求或用户输入。Worker 在 `output` 保存结果。通过 `set_dependencies` 新增未完成的前置任务会让当前任务重新排队，提交前应先停止工作并保存交接说明。资源变更被拒时先联系持有者，协商失败后通过 `escalate` 说明仍未解决的问题。
 
-Lead 发布独立任务后调用一次 `team_schedule_start`，用 `goal` 记录总目标和验收标准。总目标不占用执行槽。Lead 通过 `team_schedule_status` 查看空闲容量、就绪任务、资源和依赖阻塞以及写入热点。团队通知提醒 Lead 关注已完成的里程碑、失败任务、依赖环和写入热点。负责人可以缩小写入范围，也可以并行准备变更后交给一个任务统一集成。调度器为读写范围建立索引，批量预留相互兼容的任务，保存分配结果后启动 Worker。调度器优先选择冲突较少的就绪任务，按子智能体树的容量补位。任意成员新增任务都会触发调度。`schedulerProvider` 默认使用 `spawn`，必须支持继续执行。通过 `agent-team.config.writeHotspotThreshold` 设置触发 Lead 热点通知的最少写任务数，默认 5，取值为不小于 2 的整数。看板统计待处理、派发中和执行中的任务声明或申请写入的重叠范围，按任务去重。等待前置依赖的任务也计入，已完成的任务立即排除。未达到阈值时写入仍互斥。`maxWriterBypasses` 默认值为 8，用于限制等待中的写任务被跳过的轮数。派发中和进行中的任务占用资源。子智能体退出时仍未完成的任务标记为失败，Lead 核对后可重新打开任务。
+Lead 发布独立任务后调用一次 `team_schedule_start`，用 `goal` 记录总目标和验收标准。总目标不占用执行槽。需要决策时，Lead 可通过 `team_schedule_status` 查看空闲容量、就绪任务、资源和依赖阻塞以及写入热点。事件会提示 Lead 关注已完成的里程碑、失败任务、依赖环和写入热点。负责人可以缩小写入范围，也可以并行准备变更后交给一个任务统一集成。调度器为读写范围建立索引，批量预留相互兼容的任务，保存分配结果后启动 Worker。调度器优先选择冲突较少的就绪任务，按子智能体树的容量补位。任意成员新增任务都会触发调度。`schedulerProvider` 默认使用 `spawn`，必须支持继续执行。通过 `agent-team.config.writeHotspotThreshold` 设置触发 Lead 热点通知的最少写任务数，默认 5，取值为不小于 2 的整数。看板统计待处理、派发中和执行中的任务声明或申请写入的重叠范围，按任务去重。等待前置依赖的任务也计入，已完成的任务立即排除。未达到阈值时写入仍互斥。`maxWriterBypasses` 默认值为 8，用于限制等待中的写任务被跳过的轮数。派发中和进行中的任务占用资源。子智能体退出时仍未完成的任务标记为失败，Lead 核对后可重新打开任务。
 
 看板串行预留资源，允许多个互不冲突的任务同时启动子智能体。运行中的成员可以直接发布独立任务，使用 `parent_task_id` 标记来源，不必自行派生下一级智能体。
 
 Host 的 `team/dependency-change` 日志记录资源编辑和依赖更新。每条记录包含会话、任务、操作人、版本、原声明、申请内容及结果。冲突记录包含占用方。保存未确认时，先重读任务再决定下一步。
 
-使用 `team_schedule_status` 核对进度。`team_schedule_pause` 暂停新增派工，`team_schedule_resume` 恢复调度。会话恢复后先核对历史占用，再恢复调度。所有任务完成且执行者退出后，Lead 使用待验收的版本号调用 `team_schedule_finish`。验收期间新增任务将使该版本失效。
+`team_schedule_pause` 暂停新增派工，`team_schedule_resume` 恢复调度。会话恢复后先核对历史占用，再恢复调度。通过 `team_schedule_wait` 收到 `schedule_review` 后，Lead 验收输出，使用返回的版本号调用 `team_schedule_finish`。验收期间新增任务将使该版本失效。
+
+### FIFO 事件与 Lead 策略
+
+发布初步计划后，Lead 单独调用 `team_schedule_wait`。调度器会持续派发互相兼容的任务，普通进度更新不会唤醒 Lead。每个运行中的根会话有一条队列，只允许一个消费者等待。Lead 处理完队首事件及其 `strategy` 后再等待下一个。`event.sequence` 按入队顺序递增。重复出现的同一问题保留原位置，已经解决的问题撤回后序号可能不连续。用户输入和成员私信会以 `inputPending` 中断等待，保留队列中的事件。
+
+工具结果记录已交付的事件和策略。Host 的 `team/lead-event` 日志记录入队时的根会话、序号和事件类型。手动任务板遇到协商升级或依赖环时，通过收件箱提示 Lead 使用同一工具取事件。暂停、禁用 Team 或卸载插件会清除当前队列，恢复调度时重新评估任务板。队列只在当前进程内有效。
+
+宿主插件可以通过 `ctx.agentTeams.leadPolicies` 为每类事件分别注册一个触发规则和一个处理策略。触发规则检查里程碑、依赖环、写入竞争、失败任务或协商升级的事实。对 `resource_hold_review`，`delay` 返回 0 表示立即触发，返回正整数表示等待指定毫秒数，返回 `undefined` 表示等到任务板发生变化。预算设为 0 会关闭计时。若扩展触发规则抛错，宿主会记录警告并用内置规则重新判断本次观察。调度器负责 `schedule_blocked`、`schedule_review` 和 `schedule_paused` 三种状态转换。
+
+九类事件都可以更换策略。事件出队时，`decide` 提供操作建议和可用工具，资源占用保持不变。策略抛错后事件保留在队首，可以重试。卸载注册会恢复默认实现。下面的插件单独调整 `docs` 的触发阈值，并建议由一个负责人集成热点资源的变更。
+
+```ts
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-agent-team'
+
+export const inject = ['agentTeams']
+
+export function apply(ctx: Context) {
+  const policies = ctx.agentTeams.leadPolicies
+  ctx.effect(() => policies.registerTrigger('write_hotspot', {
+    matches: ({ resource, writers, threshold }) => writers.length >= (resource === 'path:docs' ? 8 : threshold),
+  }))
+  ctx.effect(() => policies.registerStrategy('write_hotspot', {
+    decide: ({ resource }) => ({
+      action: 'Check whether one owner can integrate changes to ' + resource + ' while others prepare independent patches.',
+      tools: ['team_graph', 'team_graph_plan', 'send_message'],
+    }),
+  }))
+}
+```
 
 <a id="resource-graph"></a>
 ### 资源图
@@ -125,7 +155,7 @@ flowchart LR
 
 调度运行期间，系统按运行中任务持有的资源分别计时。待执行任务和申请变更被拒的 Worker 只在剩余前置条件全部为运行中的资源占用时计入等待。同一任务等同一目录下的多个文件只计一次。依赖环另行通知。共享读取不产生等待。
 
-最长连续等待达到 `agent-team.config.resourceReviewMinMs`（默认 60000），并且当前各任务等待时间之和达到 `resourceReviewBudgetMs`（默认 180000）时，Lead 收到 `Resource hold review` 通知。两个配置值均为整数毫秒。预算设为 0 可关闭定时提醒。按默认值，一个任务等待 180 秒、两个任务同时等待 90 秒、三个及以上任务同时等待 60 秒会触发提醒。写入热点阈值独立生效。
+最长连续等待达到 `agent-team.config.resourceReviewMinMs`（默认 60000），并且当前各任务等待时间之和达到 `resourceReviewBudgetMs`（默认 180000）时，调度器将 `resource_hold_review` 事件加入队列。两个配置值均为整数毫秒。预算设为 0 可关闭定时提醒。按默认值，一个任务等待 180 秒、两个任务同时等待 90 秒、三个及以上任务同时等待 60 秒会触发提醒。写入热点阈值独立生效。
 
 每个调度器只设置一个计时器，到期后重新核对当前图。冲突消失即结束对应等待。对同一持有者的同一资源，持续等待期间只提醒一次。若仅有待执行任务在等待且所有执行槽已占满，调度器会等到有空位时再决定是否提醒。运行中的 Worker 申请变更受阻时，即使满载也可触发提醒。暂停时清空计时。`team_graph` 按查询范围内的累计等待给持有者排序。Host 日志 `team/resource-review` 记录任务、资源和阈值。
 
@@ -173,6 +203,7 @@ flowchart LR
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口、配置校验和任务服务注册 |
+| [`src/lead/`](src/lead/) | 事件触发规则、FIFO 交付和处理策略 |
 | [`src/graph/holds.ts`](src/graph/holds.ts) | 资源等待指标与下一次提醒时间 |
 | [`src/task-board.ts`](src/task-board.ts) | 任务 CAS 命令、DAG 校验与派生视图 |
 | [`src/journal.ts`](src/journal.ts) | 串行化的 Lead 日志事务与提交通知 |
@@ -240,7 +271,7 @@ Team 在激活前要求 `sessionPersistence` 可用。`Service.init` 等待 `age
 
 #### Token 影响
 
-每个任务结果增加一个紧凑任务视图。调度器将同时到期的资源提醒合并为一条发给 Lead 的通知。普通进度更新不会增加收件箱文本。
+每个任务结果增加一个紧凑任务视图。每次等待最多返回一个决策事件及其依据。普通进度更新不会增加收件箱文本。
 
 #### KV Cache 影响
 

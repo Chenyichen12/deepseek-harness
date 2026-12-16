@@ -357,6 +357,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Agent Teams service backed by the exact live Lead Session log.',
     methods: [
       {
+        signature: 'readonly leadPolicies: TeamLeadPolicyRegistry = this.policies',
+        description: 'Host extensions can change triggers and Lead decisions independently.',
+        parameters: [],
+      },
+      {
         signature: 'isEnabled(caller: Agent): boolean',
         description: 'Read the Team selection shared by the caller\'s subagent tree.',
         parameters: [{ name: 'caller', description: 'exact live root or descendant.' }],
@@ -420,10 +425,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the shared board\'s resources.',
       },
       {
-        signature: 'async wait(caller: Agent, signal: AbortSignal): Promise<{ status: TeamSchedule[\'status\']; revision: number; inputPending: boolean }>',
+        signature: 'async wait(caller: Agent, signal: AbortSignal): Promise<TeamScheduleWaitResult>',
         description: 'Wait for a decision event or new Lead input without polling.',
         parameters: [{ name: 'caller', description: 'live Team Lead.' }, { name: 'signal', description: 'cancellation of the waiting tool call.' }],
-        returns: 'current schedule status and whether new input awaits the Lead.',
+        returns: 'the oldest outstanding decision or an interruption by direct input.',
       },
       {
         signature: 'async schedule(caller: Agent, action: \'start\' | \'resume\' | \'pause\' | \'finish\' | \'status\', revision?: number, goal?: string, plan?: string[]): Promise<TeamSchedule & TeamDiagnostics & { writeHotspotThreshold: number }>',
@@ -11636,6 +11641,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ResolvedSubagentStartRequest extends SubagentStartRequest {\n    readonly cwd: string;\n}',
   },
   {
+    name: 'ResourceReviewPolicy',
+    declaration: 'export interface ResourceReviewPolicy {\n    minMs: number;\n    budgetMs: number;\n}',
+  },
+  {
     name: 'RestartReason',
     declaration: 'export type RestartReason = \'no-hmr\' | \'package-moved\' | \'host-module\' | \'unmanaged-plugin\' | \'module-comparison\';',
   },
@@ -13356,6 +13365,46 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface TeamGraphView {\n    summary: TeamGraphSummary;\n    tasks: TeamGraphNode[];\n    edges: TeamGraphEdge[];\n    nextCursor?: number;\n}',
   },
   {
+    name: 'TeamHoldTrigger',
+    declaration: 'export interface TeamHoldTrigger {\n    delay(facts: Readonly<ResourceReviewPolicy & {\n        taskId: TeamTaskId;\n        hold: TeamGraphHold;\n        availableSlots: number | undefined;\n        activeRequest: boolean;\n    }>): number | undefined;\n}',
+  },
+  {
+    name: 'TeamLeadAction',
+    declaration: 'export interface TeamLeadAction {\n    action: string;\n    tools: string[];\n}',
+  },
+  {
+    name: 'TeamLeadEvent',
+    declaration: 'export type TeamLeadEvent = TeamLeadSignal & {\n    sequence: number;\n};',
+  },
+  {
+    name: 'TeamLeadPolicyRegistry',
+    declaration: 'export interface TeamLeadPolicyRegistry {\n    registerTrigger<K extends keyof TeamLeadTriggers>(kind: K, trigger: TeamLeadTriggers[K]): () => void;\n    registerStrategy<K extends keyof TeamLeadStrategies>(kind: K, strategy: TeamLeadStrategies[K]): () => void;\n}',
+  },
+  {
+    name: 'TeamLeadSignal',
+    declaration: 'export type TeamLeadSignal = {\n    kind: \'milestone_completed\';\n    milestone: string;\n} | {\n    kind: \'resource_cycle\';\n    taskIds: TeamTaskId[];\n} | {\n    kind: \'write_hotspot\';\n    resource: TeamResourceId;\n    writers: TeamTaskId[];\n} | {\n    kind: \'task_failed\';\n    taskId: TeamTaskId;\n} | {\n    kind: \'worker_escalation\';\n    taskId: TeamTaskId;\n    reason: string;\n    conflicts: TeamConflict[];\n} | {\n    kind: \'resource_hold_review\';\n    taskId: TeamTaskId;\n    hold: TeamGraphHold;\n    availableSlots: number;\n    unlocks: number;\n    minMs: number;\n    budgetMs: number;\n} | {\n    kind: \'schedule_blocked\';\n    reason: string;\n} | {\n    kind: \'schedule_review\';\n} | {\n    kind: \'schedule_paused\';\n    reason?: string;\n};',
+  },
+  {
+    name: 'TeamLeadStrategies',
+    declaration: 'export type TeamLeadStrategies = {\n    [K in TeamLeadEvent[\'kind\']]: TeamLeadStrategy<Extract<TeamLeadEvent, {\n        kind: K;\n    }>>;\n};',
+  },
+  {
+    name: 'TeamLeadStrategy',
+    declaration: 'export interface TeamLeadStrategy<Event extends TeamLeadEvent = TeamLeadEvent> {\n    decide(event: Event): TeamLeadAction;\n}',
+  },
+  {
+    name: 'TeamLeadTrigger',
+    declaration: 'export interface TeamLeadTrigger<T> {\n    matches(facts: Readonly<T>): boolean;\n}',
+  },
+  {
+    name: 'TeamLeadTriggerFacts',
+    declaration: 'export type TeamLeadTriggerFacts<K extends TeamLeadSignal[\'kind\']> = Omit<Extract<TeamLeadSignal, {\n    kind: K;\n}>, \'kind\'>;',
+  },
+  {
+    name: 'TeamLeadTriggers',
+    declaration: 'export interface TeamLeadTriggers {\n    milestone_completed: TeamLeadTrigger<TeamLeadTriggerFacts<\'milestone_completed\'> & {\n        statuses: TeamTaskStatus[];\n    }>;\n    write_hotspot: TeamLeadTrigger<TeamLeadTriggerFacts<\'write_hotspot\'> & {\n        threshold: number;\n    }>;\n    task_failed: TeamLeadTrigger<TeamLeadTriggerFacts<\'task_failed\'> & {\n        status: TeamTaskStatus;\n    }>;\n    resource_cycle: TeamLeadTrigger<TeamLeadTriggerFacts<\'resource_cycle\'> & {\n        active: boolean;\n    }>;\n    worker_escalation: TeamLeadTrigger<TeamLeadTriggerFacts<\'worker_escalation\'>>;\n    resource_hold_review: TeamHoldTrigger;\n}',
+  },
+  {
     name: 'TeamResource',
     declaration: 'export type TeamResource = {\n    [K in keyof TeamResourceKindMap]: {\n        kind: K;\n    } & TeamResourceKindMap[K];\n}[keyof TeamResourceKindMap];',
   },
@@ -13378,6 +13427,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'TeamSchedule',
     declaration: 'export interface TeamSchedule {\n    writeHotspotThreshold?: number;\n    goal?: string;\n    plan?: string[];\n    status: \'running\' | \'paused\' | \'blocked\' | \'review\' | \'finished\';\n    running: number;\n    limit: number;\n    revision: number;\n    reason?: string;\n}',
+  },
+  {
+    name: 'TeamScheduleWaitResult',
+    declaration: 'export type TeamScheduleWaitResult = {\n    status: TeamSchedule[\'status\'];\n    revision: number;\n} & ({\n    inputPending: false;\n    event: TeamLeadEvent;\n    strategy: TeamLeadAction;\n} | {\n    inputPending: true;\n    event?: never;\n    strategy?: never;\n});',
   },
   {
     name: 'TeamTaskAction',

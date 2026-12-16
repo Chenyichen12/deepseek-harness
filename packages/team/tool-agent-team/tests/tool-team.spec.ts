@@ -1,5 +1,5 @@
 import { executeModelToolFixture, executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import { ToolCompositionError } from '@deepseek-ai/dsh-tools'
+import { ToolCompositionError, validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -26,7 +26,9 @@ import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import { mountWorkingDirectoryFixture } from '../../../subagent/subagent/tests/working-directory-fixture.ts'
 import { bindSubagentActivation } from '../../../subagent/subagent/tests/manager-internals.ts'
-import TeamService, { type TeamId, type TeamResourceId, type TeamResourceView, type TeamGraphView } from '../../agent-team/src/index.ts'
+import TeamService, {
+  TeamTaskId, type TeamId, type TeamResourceId, type TeamResourceView, type TeamGraphView, type TeamLeadSignal, type TeamScheduleWaitResult,
+} from '../../agent-team/src/index.ts'
 import * as toolTeam from '../src/index.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
@@ -267,7 +269,7 @@ describe('dsh-tool-team', () => {
     const changes = [{ task_id: 'task-1', expected_revision: 1, writes: [] }]
     expect(teamTool('team_graph_plan')?.isConcurrencySafe?.({ changes })).toBe(true)
     expect(teamTool('team_graph_plan')?.isConcurrencySafe?.({ changes, apply: true })).toBe(false)
-    for (const name of ['team_task_create', 'team_task_update']) {
+    for (const name of ['team_task_create', 'team_task_update', 'team_schedule_wait']) {
       expect(teamTool(name)).toBeDefined()
       expect(teamTool(name)).not.toHaveProperty('isConcurrencySafe')
     }
@@ -279,7 +281,9 @@ describe('dsh-tool-team', () => {
     expect(leadPrompt).toContain('even at the delegation depth limit')
     expect(leadPrompt).toContain('call team_schedule_wait alone')
     expect(leadPrompt).toContain('team_graph_plan')
-    expect(leadPrompt).toContain('Resource hold review')
+    expect(leadPrompt).toContain('Handle one event at a time in queue order')
+    expect(leadPrompt).toContain('strategy.action and strategy.tools')
+    expect(leadPrompt).toContain('after receiving schedule_review and verifying outputs')
     expect(leadPrompt).toContain('Publish stable outputs before releasing writes')
     expect(renderContextSnapshot(leadAssembly)).toContain(leadIdentity(lead))
     expect((await ctx.systemPrompt.assemble()).contexts.some(context => context.name === 'team:identity')).toBe(false)
@@ -1292,6 +1296,46 @@ describe('dsh-tool-team', () => {
 
 
 describe('Lead-driven automatic work', () => {
+  it('delivers one typed event with the selected strategy or returns inbox input without either', async () => {
+    const { ctx, lead } = await setup([])
+    const taskId = TeamTaskId('task-1')
+    const other = TeamTaskId('task-2')
+    const resource = brandString<TeamResourceId>('path:shared.ts')
+    const signals: TeamLeadSignal[] = [
+      { kind: 'milestone_completed', milestone: 'Design' },
+      { kind: 'resource_cycle', taskIds: [taskId, other] },
+      { kind: 'write_hotspot', resource, writers: [taskId, other] },
+      { kind: 'task_failed', taskId },
+      { kind: 'worker_escalation', taskId, reason: 'No agreement', conflicts: [{ taskId: other, resource, owner: 'worker', access: 'write' }] },
+      { kind: 'resource_hold_review', taskId, minMs: 50, budgetMs: 150, availableSlots: 2, unlocks: 1,
+        hold: { resource, heldMs: 200, waiting: 1, oldestWaitMs: 150, waiterMs: 150, reviewed: true } },
+      { kind: 'schedule_blocked', reason: 'Missing owner' },
+      { kind: 'schedule_paused' },
+      { kind: 'schedule_review' },
+    ]
+    const wait = vi.spyOn(ctx.agentTeams, 'wait')
+    const strategy = { action: 'Inspect affected tasks', tools: ['team_graph'] }
+    const current = { status: 'running', revision: 4 } as const
+    const deliver = async (result: TeamScheduleWaitResult) => {
+      wait.mockResolvedValueOnce(result)
+      const output = await execute(ctx, lead, 'team_schedule_wait', {})
+      expect(JSON.parse(text(output))).toEqual(result)
+    }
+    for (const [index, signal] of signals.entries()) {
+      await deliver({ ...current, inputPending: false, event: { ...signal, sequence: index + 1 }, strategy })
+    }
+    await deliver({ ...current, inputPending: true })
+    const schema = ctx.tools.get('team_schedule_wait', scopeOf(lead.ctx))!.output.schema
+    const event = { kind: 'task_failed', sequence: 1, taskId }
+    for (const invalid of [
+      { inputPending: false },
+      { inputPending: true, event, strategy },
+      { inputPending: false, event },
+      { inputPending: false, strategy },
+      { inputPending: false, event: { kind: 'task_failed', sequence: 1 }, strategy },
+    ]) expect(validateJsonSchemaValue(schema, { ...current, ...invalid })).not.toEqual([])
+  })
+
   it.each([100, 256])('continues until workers complete all %i tasks', async (size) => {
     const script = Array.from({ length: size * 5 }, () => (request: GenerateOptions) => {
       if (request.sessionId === lead.id) return textResponse('Reviewing worker results')
@@ -1320,15 +1364,23 @@ describe('Lead-driven automatic work', () => {
         })
       }
       expect((await execute(ctx, lead, 'team_schedule_start', {})).isError).toBe(false)
-      await vi.waitFor(async () => {
-        const status = await board.schedule(lead, 'status')
-        expect(status.status, status.reason).toBe('review')
-      }, { timeout: 30_000 })
+      const wait = async () => {
+        const result = await execute(ctx, lead, 'team_schedule_wait', {})
+        expect(result.isError, text(result)).toBe(false)
+        return JSON.parse(text(result)) as TeamScheduleWaitResult
+      }
+      let decision = await wait()
+      while (decision.event?.kind === 'write_hotspot') {
+        const sequence = decision.event.sequence
+        decision = await wait()
+        expect(decision.event?.sequence).toBeGreaterThan(sequence)
+      }
+      expect(decision.event?.kind).toBe('schedule_review')
       expect(peak).toBeGreaterThan(1)
       expect(peak).toBeLessThanOrEqual(ctx.subagents.maxActiveSubagents)
       expect(board.listTasks(lead).every(task => task.status === 'completed')).toBe(true)
-      const status = await board.schedule(lead, 'status')
-      expect((await board.schedule(lead, 'finish', status.revision)).status).toBe('finished')
+      const finish = await execute(ctx, lead, 'team_schedule_finish', { revision: decision.revision })
+      expect(JSON.parse(text(finish))).toMatchObject({ status: 'finished' })
     } finally {
       off()
     }

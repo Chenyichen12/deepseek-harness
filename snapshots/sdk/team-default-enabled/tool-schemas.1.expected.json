@@ -699,7 +699,7 @@
     },
     {
       "name": "team_graph",
-      "description": "Inspect tasks and edges from prerequisite to dependent. Shared cycle labels flag deadlocks. Each hold highlights one resource. waiterMs sums current wait durations. reviewed means the Lead was notified.",
+      "description": "Inspect tasks and edges from prerequisite to dependent. Shared cycle labels flag deadlocks. Each hold highlights one resource. waiterMs sums current wait durations. reviewed means the scheduler queued a review.",
       "parameters": {
         "type": "object",
         "properties": {

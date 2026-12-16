@@ -2736,7 +2736,7 @@ The kind-agnostic background-job controller: background bash commands and PTY se
 
 ### `team_graph`
 
-Inspect tasks and edges from prerequisite to dependent. Shared cycle labels flag deadlocks. Each hold highlights one resource. waiterMs sums current wait durations. reviewed means the Lead was notified.
+Inspect tasks and edges from prerequisite to dependent. Shared cycle labels flag deadlocks. Each hold highlights one resource. waiterMs sums current wait durations. reviewed means the scheduler queued a review.
 
 ```json
 {
@@ -2945,7 +2945,7 @@ Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-age
 
 ### `team_schedule_finish`
 
-Lead only: finish automatic dispatch. Finish requires the reviewed revision.
+Lead only. Verify the outputs after receiving schedule_review, then finish with its revision.
 
 ```json
 {
@@ -3053,7 +3053,7 @@ Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-age
 
 ### `team_schedule_wait`
 
-Lead only. Wait for a decision event or incoming message without polling. Call alone while dispatch runs.
+Lead only. Call alone to wait for the oldest queued event and its strategy. Handle one event before waiting again. Direct messages and user input interrupt the wait without consuming an event.
 
 ```json
 {

@@ -77,6 +77,8 @@ interface TeamTaskSnapshot extends TaskDetails {
 
 使用 `TeamGraphQuery` 将 `TeamGraphView` 聚焦于重叠资源或任务及其相邻任务。边由前置任务指向依赖方。`TeamGraphPlan` 针对指定版本提出替换声明，`TeamGraphResult` 比较前后的就绪集合。`TeamDiagnostics` 分别统计显式阻塞和资源阻塞，同时受两者阻塞的任务计入显式阻塞。
 
+`TeamScheduleWaitResult` 包含当前调度状态和版本号。每次决策同时返回带序号的 `TeamLeadEvent` 和对应的 `TeamLeadAction`。收件箱输入中断等待时设置 `inputPending`，保留队列。工具结果记录此次交付。
+
 <a id="web-projection"></a>
 
 ## Web 投影
@@ -229,9 +231,9 @@ listResources(caller: Agent): TeamResourceView[]
 /** Wait for a decision event or new Lead input without polling.
  * @param caller - live Team Lead.
  * @param signal - cancellation of the waiting tool call.
- * @returns current schedule status and whether new input awaits the Lead.
+ * @returns the oldest outstanding decision or an interruption by direct input.
  */
-async wait(caller: Agent, signal: AbortSignal): Promise<{ status: TeamSchedule['status']; revision: number; inputPending: boolean }>
+async wait(caller: Agent, signal: AbortSignal): Promise<TeamScheduleWaitResult>
 
 /** Inspect the scheduler or change admission as Lead.
  * @param caller - current Team member.

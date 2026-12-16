@@ -12,6 +12,7 @@ import { TeamJournal } from './journal.ts'
 import { teamProjectionDefinition, type TeamProjectionState } from './projection.ts'
 import { DEFAULT_WRITE_HOTSPOT_THRESHOLD } from './diagnostics.ts'
 import { TeamScheduler } from './scheduler.ts'
+import { TeamLeadPolicies, type TeamLeadPolicyRegistry } from './lead/policies.ts'
 import type { ResourceReviewPolicy } from './graph/holds.ts'
 import { DependencyIndex } from './graph/dependencies.ts'
 import { resources } from './resources.ts'
@@ -27,6 +28,7 @@ import type {
   TeamGraphPlan,
   TeamGraphResult,
   TeamSchedule,
+  TeamScheduleWaitResult,
   TeamResourceView,
   UpdateTeamTaskRequest,
 } from './types.ts'
@@ -35,8 +37,11 @@ export type * from './types.ts'
 export type { TeamResourceDefinition } from './resources.ts'
 export { TeamId, TeamMessageId, TeamTaskId } from './types.ts'
 export { TeamError } from './error.ts'
+export type { TeamLeadPolicyRegistry } from './lead/policies.ts'
+export type { TeamLeadStrategy, TeamLeadStrategies } from './lead/strategies.ts'
+export type { TeamLeadTriggers, TeamLeadTrigger, TeamLeadTriggerFacts } from './lead/triggers.ts'
 export { TaskResourceGraph } from './graph/index.ts'
-export { ResourceHoldTracker, type ResourceReviewPolicy } from './graph/holds.ts'
+export { ResourceHoldTracker, type ResourceReviewPolicy, type TeamHoldTrigger } from './graph/holds.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -75,6 +80,13 @@ export class TeamService extends TypertRemoteService {
 
   private projection!: ProjectionHandle<TeamProjectionState>
   private readonly schedulers = new Map<Agent, TeamScheduler>()
+  private readonly policies = new TeamLeadPolicies(() => {
+    for (const scheduler of this.schedulers.values()) scheduler.wake()
+  }, (kind, error) => {
+    this.ctx.logger.warn('Team trigger failed for ' + kind + '. Using the built-in rule: ' + String(error))
+  })
+  /** Host extensions can change triggers and Lead decisions independently. */
+  readonly leadPolicies: TeamLeadPolicyRegistry = this.policies
   private readonly provider: string
   private readonly writeHotspotThreshold: number
   private readonly reviewPolicy: ResourceReviewPolicy
@@ -113,7 +125,9 @@ export class TeamService extends TypertRemoteService {
     const ctx = this.ctx
     this.projection = await ctx.sessionProjections.register(teamProjectionDefinition)
     this.journal = new TeamJournal(ctx, this.projection)
-    this.tasks = new TeamTaskBoard(ctx, this.journal, this.maxTasks)
+    this.tasks = new TeamTaskBoard(ctx, this.journal, this.maxTasks, (root, signal) => {
+      if (this.isEnabled(root)) this.schedulerFor(root).worker(signal)
+    })
     ctx.on('subagent/end', ({ id }) => {
       for (const scheduler of this.schedulers.values()) {
         void scheduler.settled(id).catch((error: unknown) => { ctx.logger.warn('Team settlement failed: ' + String(error)) })
@@ -283,9 +297,9 @@ export class TeamService extends TypertRemoteService {
   /** Wait for a decision event or new Lead input without polling.
    * @param caller - live Team Lead.
    * @param signal - cancellation of the waiting tool call.
-   * @returns current schedule status and whether new input awaits the Lead.
+   * @returns the oldest outstanding decision or an interruption by direct input.
    */
-  async wait(caller: Agent, signal: AbortSignal): Promise<{ status: TeamSchedule['status']; revision: number; inputPending: boolean }> {
+  async wait(caller: Agent, signal: AbortSignal): Promise<TeamScheduleWaitResult> {
     if (!this.isEnabled(caller)) throw new TeamError('Enable Agent Teams first', 'TEAM_DISABLED')
     if (this.ctx.subagents.rootOf(caller) !== caller) throw new TeamError('Only the Lead can wait for decisions', 'TEAM_LEAD_REQUIRED')
     const scheduler = this.schedulers.get(caller)
@@ -306,13 +320,18 @@ export class TeamService extends TypertRemoteService {
     const root = this.ctx.subagents.rootOf(caller)
     if (!this.isEnabled(root)) throw new TeamError('Enable Agent Teams first', 'TEAM_DISABLED')
     if (action !== 'status' && caller !== root) throw new TeamError('Only the Lead controls scheduling', 'TEAM_LEAD_REQUIRED')
+    const scheduler = this.schedulerFor(root)
+    return action === 'status' ? scheduler.status() : scheduler.control(action, revision, goal, plan)
+  }
+
+  private schedulerFor(root: Agent) {
     let scheduler = this.schedulers.get(root)
     if (!scheduler) {
       scheduler = new TeamScheduler(this.ctx, root, this.journal, this.provider, this.bypasses,
-        this.writeHotspotThreshold, this.reviewPolicy)
+        this.writeHotspotThreshold, this.reviewPolicy, this.policies)
       this.schedulers.set(root, scheduler)
     }
-    return action === 'status' ? scheduler.status() : scheduler.control(action, revision, goal, plan)
+    return scheduler
   }
 }
 

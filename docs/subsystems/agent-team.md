@@ -77,6 +77,8 @@ The [resource graph](../../packages/team/agent-team/README.md#resource-graph) de
 
 Use `TeamGraphQuery` to focus a `TeamGraphView` on an overlapping resource or a task and its neighbors. The edge direction is prerequisite to dependent. `TeamGraphPlan` proposes replacement declarations for named revisions. `TeamGraphResult` compares the ready sets before and after. `TeamDiagnostics` counts explicit and resource blockers separately, assigning tasks with both to the explicit count.
 
+`TeamScheduleWaitResult` contains the current schedule status and revision. A decision pairs the sequenced `TeamLeadEvent` with its `TeamLeadAction`. A direct inbox interruption sets `inputPending` and preserves the queue. The tool result records the delivery.
+
 <a id="web-projection"></a>
 
 ## Web projection
@@ -229,9 +231,9 @@ listResources(caller: Agent): TeamResourceView[]
 /** Wait for a decision event or new Lead input without polling.
  * @param caller - live Team Lead.
  * @param signal - cancellation of the waiting tool call.
- * @returns current schedule status and whether new input awaits the Lead.
+ * @returns the oldest outstanding decision or an interruption by direct input.
  */
-async wait(caller: Agent, signal: AbortSignal): Promise<{ status: TeamSchedule['status']; revision: number; inputPending: boolean }>
+async wait(caller: Agent, signal: AbortSignal): Promise<TeamScheduleWaitResult>
 
 /** Inspect the scheduler or change admission as Lead.
  * @param caller - current Team member.

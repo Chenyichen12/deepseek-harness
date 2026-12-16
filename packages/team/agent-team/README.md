@@ -80,13 +80,43 @@ The Lead can supply an ordered list of unique milestone descriptions in `plan` o
 
 Use `team_schedule_wait` to wait for a milestone, decision or user input. Workers store results in `output`. Adding unfinished prerequisites with `set_dependencies` returns the task to the queue, so stop work and save a handoff first. After a denied access change, contact holders. If negotiation fails, use `escalate` with a description of the unresolved wait.
 
-The Lead publishes independent tasks and calls `team_schedule_start` once with a `goal` describing the objective and acceptance criteria. The goal consumes no slot. The Lead checks `team_schedule_status` for available slots, ready work, resource and dependency blockers and overlapping writers. Team notices flag completed milestones, failed tasks, cycles and write hotspots. Owners can narrow active declarations or prepare changes for a single integrator. The scheduler indexes read and write scopes, reserves compatible tasks in a batch and flushes their assignments before launching workers. It prefers ready tasks with fewer conflicts and fills available subagent slots whenever members add or release work. Set `schedulerProvider` to a continuable provider (default `spawn`). Set `agent-team.config.writeHotspotThreshold` to the minimum number of distinct competing writers that triggers a Lead notice (default 5, integer ≥ 2). The board counts each pending or assigned task once per overlapping write scope, including pending dependencies and requested access changes. Completed tasks stop counting immediately. Smaller queues still serialize writes. The `maxWriterBypasses` setting (default 8) limits rounds that bypass waiting writers. Dispatching and in-progress tasks hold resources. A worker that exits without completing its assignment leaves a failed task for the Lead to inspect and reopen.
+The Lead publishes independent tasks and calls `team_schedule_start` once with a `goal` describing the objective and acceptance criteria. The goal consumes no slot. At a decision point, the Lead can inspect `team_schedule_status` for available slots, ready work, resource and dependency blockers and overlapping writers. Events identify completed milestones, failed tasks, cycles and write hotspots. Owners can narrow active declarations or prepare changes for a single integrator. The scheduler indexes read and write scopes, reserves compatible tasks in a batch and flushes their assignments before launching workers. It prefers ready tasks with fewer conflicts and fills available subagent slots whenever members add or release work. Set `schedulerProvider` to a continuable provider (default `spawn`). Set `agent-team.config.writeHotspotThreshold` to the minimum number of distinct competing writers that triggers a Lead event (default 5, integer ≥ 2). The board counts each pending or assigned task once per overlapping write scope, including pending dependencies and requested access changes. Completed tasks stop counting immediately. Smaller queues still serialize writes. The `maxWriterBypasses` setting (default 8) limits rounds that bypass waiting writers. Dispatching and in-progress tasks hold resources. A worker that exits without completing its assignment leaves a failed task for the Lead to inspect and reopen.
 
 The board serializes reservations while allowing independent workers to start concurrently. A running worker can publish independent tasks with `parent_task_id` even at its delegation depth limit.
 
 Host logs tagged `team/dependency-change` record resource edits and dependency updates with the root, task, actor, revision, previous declarations, request and outcome. Conflicts include holders. Read the task again before acting on an unconfirmed save.
 
-Inspect `team_schedule_status`. Use `team_schedule_pause` to stop new dispatches and `team_schedule_resume` to continue. Reconcile historical owners before resuming a restored Session. Once all tasks complete and workers settle, pass the review revision to `team_schedule_finish`. Late work invalidates review and resumes dispatch.
+Use `team_schedule_pause` to stop new dispatches and `team_schedule_resume` to continue. Reconcile historical owners before resuming a restored Session. When `team_schedule_wait` delivers `schedule_review`, verify the outputs and pass the returned revision to `team_schedule_finish`. Late work invalidates review and resumes dispatch.
+
+### FIFO events and Lead strategies
+
+After publishing the initial plan, the Lead calls `team_schedule_wait` alone. The scheduler keeps assigning compatible work without waking the Lead for ordinary progress. Each live root has one queue and accepts one waiting consumer. Handle the oldest event and its `strategy` before calling the tool again. `event.sequence` increases in publication order. A repeated condition keeps its position. Resolved conditions can leave gaps. User input and direct messages interrupt the wait with `inputPending` and leave the queue intact.
+
+The tool result records each delivered event and strategy. Host logs tagged `team/lead-event` identify the root, sequence and kind at publication. A manual board sends an inbox prompt to collect a pending escalation or cycle through the same tool. Pausing, disabling Team or unloading the plugin clears live decisions. Resuming evaluates the current board again. The queue is local to the running process.
+
+A host plugin can register one trigger and one strategy per kind through `ctx.agentTeams.leadPolicies`. A trigger evaluates the facts for a milestone, a cycle, competing writers, a failure or an escalated request. For `resource_hold_review`, `delay` returns zero to publish now, a positive delay in milliseconds or `undefined` to await a board change. The configured budget of zero disables timing. If an extension trigger throws, the host logs a warning and evaluates the built-in rule for that observation. The scheduler publishes the transitions `schedule_blocked`, `schedule_review` and `schedule_paused`.
+
+Each of the nine event kinds has a replaceable strategy. At delivery, `decide` recommends an action and tools without changing grants. A failed strategy leaves the event at the head for retry. Removing a registration restores the default. This example changes the trigger for `docs` and suggests an integration owner for hotspots.
+
+```ts
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-agent-team'
+
+export const inject = ['agentTeams']
+
+export function apply(ctx: Context) {
+  const policies = ctx.agentTeams.leadPolicies
+  ctx.effect(() => policies.registerTrigger('write_hotspot', {
+    matches: ({ resource, writers, threshold }) => writers.length >= (resource === 'path:docs' ? 8 : threshold),
+  }))
+  ctx.effect(() => policies.registerStrategy('write_hotspot', {
+    decide: ({ resource }) => ({
+      action: 'Check whether one owner can integrate changes to ' + resource + ' while others prepare independent patches.',
+      tools: ['team_graph', 'team_graph_plan', 'send_message'],
+    }),
+  }))
+}
+```
 
 <a id="resource-graph"></a>
 ### Resource graph
@@ -125,7 +155,7 @@ For offline analysis, import [`TaskResourceGraph`](src/graph/index.ts) from `@de
 
 The scheduler tracks each active grant. A pending task or a worker with a denied edit counts once per grant, even if several files overlap one directory. It counts only while active grants are the only remaining prerequisites. Cycles trigger their own notice. Shared reads create no wait.
 
-The Lead receives a `Resource hold review` notice when the oldest continuous wait reaches `agent-team.config.resourceReviewMinMs` (default 60000) and the sum of current wait durations reaches `resourceReviewBudgetMs` (default 180000). Both use integer milliseconds. Set the budget to 0 to disable timed reviews. With the defaults, one waiter needs 180 seconds, two starting together need 90 seconds and three or more need 60 seconds. The separate writer hotspot threshold still applies.
+The scheduler queues a `resource_hold_review` event when the oldest continuous wait reaches `agent-team.config.resourceReviewMinMs` (default 60000) and the sum of current wait durations reaches `resourceReviewBudgetMs` (default 180000). Both use integer milliseconds. Set the budget to 0 to disable timed reviews. With the defaults, one waiter needs 180 seconds, two starting together need 90 seconds and three or more need 60 seconds. The separate writer hotspot threshold still applies.
 
 One timer checks the next deadline against the current graph. A wait ends when its conflict disappears. The Lead receives one review per grant while demand continues. If only pending tasks are waiting and all slots are full, the scheduler defers the notice until capacity returns. A blocked edit from a running worker still qualifies at capacity. Pausing clears the measurements. `team_graph` ranks holders by cumulative wait within the query. Host logs tagged `team/resource-review` record the tasks, grants and thresholds.
 
@@ -173,6 +203,7 @@ Task commits stay separate from Agent input waiting; [`wait_agent`](../../subage
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry, configuration validation, and task service registration |
+| [`src/lead/`](src/lead/) | Event triggers, FIFO delivery and decision strategies |
 | [`src/graph/holds.ts`](src/graph/holds.ts) | Resource wait measurements and next review deadline |
 | [`src/task-board.ts`](src/task-board.ts) | Task CAS commands, DAG validation, and derived views |
 | [`src/journal.ts`](src/journal.ts) | Serialized Lead-log transactions and commit notification |
@@ -240,7 +271,7 @@ The model reads task views through task-tool results. Host views and the durable
 
 #### Token effect
 
-Each task result adds a compact task view. The scheduler groups simultaneous resource reviews into a single Lead notice. Ordinary progress updates add no inbox messages.
+Each task result adds a compact task view. Each wait returns at most one decision and its evidence. Ordinary progress updates add no inbox messages.
 
 #### KV Cache effect
 
