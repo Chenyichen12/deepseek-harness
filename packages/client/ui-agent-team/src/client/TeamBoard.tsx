@@ -43,7 +43,10 @@ export function teamActivities(team: TeamProjection | undefined, t: TranslateNS<
   if (!team?.enabled) return []
   const rows: SessionPanelActivityItem[] = visibleTasks(team).map((task): SessionPanelActivityItem => {
     const owner = task.ownerName ?? task.ownerId ?? t('unowned')
-    const blocked = task.status === 'pending' && !task.ready
+    let status: TeamKey = statusKeys[task.status]
+    if (task.conflicts?.length) status = 'conflicts'
+    else if (task.resourceBlockedBy?.length) status = 'resourceDependencies'
+    else if (task.status === 'pending' && !task.ready) status = 'blocked'
     return {
       id: task.id,
       status: activityStatuses[task.status],
@@ -52,7 +55,7 @@ export function teamActivities(team: TeamProjection | undefined, t: TranslateNS<
       action: { kind: 'expand' },
       details: {
         title: task.subject,
-        statusText: task.conflicts?.length ? t('conflicts') : blocked ? t('blocked') : t(statusKeys[task.status]),
+        statusText: t(status),
         description: [t('hover.owner', { name: owner }), ...task.description ? [task.description] : []],
       },
     }
@@ -76,7 +79,7 @@ export type TeamTaskContentProps =
   & PropsLocale<typeof NS>
 
 /**
- * Render one expanded shared task's description and owner line.
+ * Render the current board overview or an expanded task with its dependencies and resource access.
  * @param props - activity item id, projection hook, and copy.
  * @returns the expanded task details, or null when absent.
  */
@@ -107,19 +110,25 @@ type Translator = TeamTaskContentProps['t']
 
 function TaskInfo({ task, t, jump }: { task: TeamTaskView; t: Translator; jump?: (path: string) => void }) {
   const lines = [
-    [t('creator'), task.creatorName], [t('source'), task.parentTaskId],
-    [t('phase'), task.phase],
-    [t('dependencies'), task.blockedBy.join(', ')],
-    [t('conflicts'), task.conflicts?.map(c => c.resource + ' · ' + c.owner + ' (' + c.taskId + ')').join(', ')],
-  ]
+    ['creator', task.creatorName], ['source', task.parentTaskId],
+    ['phase', task.phase],
+    ['dependencies', task.blockedBy.join(', ')],
+    ['resourceDependencies', task.resourceBlockedBy?.join(', ')],
+    ['conflicts', task.conflicts?.map(c => c.resource + ' · ' + c.owner + ' (' + c.taskId + ')').join(', ')],
+  ] as const
+  const access = [
+    ['reads', task.reads?.filter(read => read.version !== 'current')],
+    ['readsCurrent', task.reads?.filter(read => read.version === 'current')],
+    ['writes', task.writes],
+  ] as const
   return <>
     {task.output && <div className={css.description}><strong>{t('output')}</strong> {task.output}</div>}
-    {lines.map(([label, value]) => value ? <div key={label}><strong>{label}</strong> {value}</div> : null)}
-    {(['reads', 'writes'] as const).map(key => task[key]?.length ? <div key={key}>
+    {lines.map(([key, value]) => value ? <div key={key}><strong>{t(key)}</strong> {value}</div> : null)}
+    {access.map(([key, resources]) => resources?.length ? <div key={key}>
       <strong>{t(key)}</strong>{' '}
-      {jump ? task[key].map(resource =>
-        <button key={resource.path} className={css.link} onClick={() => jump(resource.path)}>{resource.path}</button>,
-      ) : task[key].map(resource => resource.path).join(', ')}
+      {jump ? resources.map(resource =>
+        <button key={resource.path} className={css.link} onClick={() => { jump(resource.path) }}>{resource.path}</button>,
+      ) : resources.map(resource => resource.path).join(', ')}
     </div> : null)}
   </>
 }
@@ -130,15 +139,16 @@ function Overview({ team, t }: { team: TeamProjection; t: Translator }) {
   const resourceNodes = useRef(new Map<string, HTMLDetailsElement>())
   const filterNode = useRef<HTMLSelectElement>(null)
   const tasks = visibleTasks(team)
-  const agents = [...new Set(tasks.flatMap(task => [task.creatorName, task.ownerName]).filter(Boolean))]
+  const agents = [...new Set(tasks.flatMap(task => [task.creatorName, task.ownerName]).filter(name => name !== undefined))]
   const { schedule, diagnostics, activity } = team
   const byId = new Map(tasks.map(task => [task.id, task]))
   const rows = team.resources ?? []
   const occupied = rows.filter(row => row.readers.length || row.writers.length).length
   const ids = rows.find(row => row.id === filter)
   const matches = (task: VisibleTask) => !filter || filter === task.status || (filter === 'conflicts' && task.conflicts?.length)
+    || (filter === 'resourceDependencies' && task.resourceBlockedBy?.length)
     || (task.phase && filter === 'phase:' + task.phase)
-    || filter === 'owner:' + task.ownerName || filter === 'creator:' + task.creatorName
+    || (task.ownerName && filter === 'owner:' + task.ownerName) || (task.creatorName && filter === 'creator:' + task.creatorName)
     || (ids && [...ids.readers, ...ids.writers, ...ids.waitingReaders, ...ids.waitingWriters].includes(task.id))
   const jumpToResource = useCallback((path: string) => {
     const node = resourceNodes.current.get(path)
@@ -178,7 +188,7 @@ function Overview({ team, t }: { team: TeamProjection; t: Translator }) {
     {schedule && <div>{t('capacity')} {schedule.running}/{schedule.limit}</div>}
     {diagnostics && <>
       <div>{t('available')} {diagnostics.available} · {t('ready')} {diagnostics.ready}</div>
-      <div>{t('conflicts')} {diagnostics.resourceBlocked} · {t('blocked')} {diagnostics.dependencyBlocked}</div>
+      <div>{t('resourceDependencies')} {diagnostics.resourceBlocked} · {t('dependencies')} {diagnostics.dependencyBlocked}</div>
       {!!diagnostics.hotspots.length && <details open>
         <summary>{t('hotspots')} {diagnostics.hotspots.length}</summary>
         {diagnostics.hotspots.map(hotspot => <div key={hotspot.resource}>
@@ -217,8 +227,9 @@ function Overview({ team, t }: { team: TeamProjection; t: Translator }) {
       </details>
     })}
     <div className={css.filters}>
-      <select ref={filterNode} aria-label={t('tasks')} value={filter} onChange={event => setFilter(event.target.value)}>
+      <select ref={filterNode} aria-label={t('tasks')} value={filter} onChange={(event) => { setFilter(event.target.value) }}>
         <option value="">{t('all')}</option>
+        <option value="resourceDependencies">{t('resourceDependencies')}</option>
         <option value="conflicts">{t('conflicts')}</option>
         {Object.entries(statusKeys).map(([status, label]) => <option key={status} value={status}>{t(label)}</option>)}
         {schedule?.plan?.map(phase => <option key={phase} value={'phase:' + phase}>{t('phase')} · {phase}</option>)}
@@ -226,7 +237,7 @@ function Overview({ team, t }: { team: TeamProjection; t: Translator }) {
           <option key={role + agent} value={role + ':' + agent}>{t(role)} · {agent}</option>))}
         {rows.map(row => <option key={row.id} value={row.id}>{row.resource.path}</option>)}
       </select>
-      <label><input type="checkbox" checked={tree} disabled={!!filter} onChange={event => setTree(event.target.checked)} />{t('tree')}</label>
+      <label><input type="checkbox" checked={tree} disabled={!!filter} onChange={(event) => { setTree(event.target.checked) }} />{t('tree')}</label>
     </div>
     {tasks.filter(task => matches(task) && (filter || !tree || !task.parentTaskId || !byId.has(task.parentTaskId)))
       .map(task => branch(task, 0))}
@@ -244,7 +255,7 @@ export function resourceActivities(team: TeamProjection | undefined, t: Translat
   if (team.schedule || team.resources?.length || team.tasks.some(task => task.parentTaskId)) {
     const schedule = team.schedule
     const done = team.tasks.filter(task => task.status === 'completed').length
-    const title = [schedule && t(scheduleLabels[schedule.status]), done + '/' + team.tasks.length, t('resources') + ' ' + (team.resources?.length ?? 0)]
+    const title = [schedule && t(scheduleLabels[schedule.status]), `${done}/${team.tasks.length}`, `${t('resources')} ${team.resources?.length ?? 0}`]
       .filter(Boolean).join(' · ')
     return [{
       id: '__team_overview__', time: null, text: title, action: { kind: 'expand' },

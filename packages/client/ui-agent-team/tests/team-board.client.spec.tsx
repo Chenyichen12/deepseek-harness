@@ -103,6 +103,28 @@ describe('teamActivities', () => {
 })
 
 describe('TeamTaskContent', () => {
+  it('separates explicit and inferred dependencies and follows changes to read versions', () => {
+    const shared = { kind: 'path', type: 'file', path: 'src/common.ts' } as const
+    const task: TeamTask = {
+      ...baseTask, status: 'pending', blockedBy: [TASK_2], resourceBlockedBy: ['task-3' as TeamTaskId],
+      reads: [{ ...shared, version: 'current' }, { ...shared, path: 'src/output.ts' }],
+    }
+    const team: TeamProjection = { enabled: true, tasks: [task] }
+    const view = render(<TeamTaskContent {...{ itemId: TASK_1, useProjection: useProjectionOf(team), t } as TeamTaskContentProps} />)
+    expect(teamActivities(team, t)[0]?.details?.statusText).toBe(zh.resourceDependencies)
+    expect(screen.getByText(zh.dependencies).parentElement?.textContent).toBe('显式依赖 task-2')
+    expect(screen.getByText(zh.resourceDependencies).parentElement?.textContent).toBe('资源依赖 task-3')
+    expect(screen.getByText(zh.readsCurrent).parentElement?.textContent).toBe('读取当前版本 src/common.ts')
+    expect(screen.getByText(zh.reads).parentElement?.textContent).toBe('读取 src/output.ts')
+
+    const next = { enabled: true, tasks: [{ ...task, reads: [shared], resourceBlockedBy: [] }] }
+    view.rerender(<TeamTaskContent {...{ itemId: TASK_1, useProjection: useProjectionOf(next), t } as TeamTaskContentProps} />)
+    expect(screen.queryByText(zh.resourceDependencies)).toBeNull()
+    expect(screen.queryByText(zh.readsCurrent)).toBeNull()
+    expect(screen.getByText(zh.reads).parentElement?.textContent).toBe('读取 src/common.ts')
+    expect(teamActivities(next, t)[0]?.details?.statusText).toBe(zh.blocked)
+  })
+
   it('renders description before owner, omits empty description, falls back to ownerId or unowned, and returns null when absent', () => {
     const { ownerName: _ownerName, ...withoutName } = baseTask
     const { ownerId: _ownerId, ...unowned } = withoutName
@@ -171,6 +193,35 @@ describe('TeamTaskContent', () => {
 })
 
 describe('Resource overview', () => {
+  it('filters tasks awaiting a planned producer and links current reads to their resource', () => {
+    const resource = { kind: 'path', type: 'file', path: 'src/base.ts' } as const
+    const team: TeamProjection = {
+      enabled: true,
+      tasks: [
+        baseTask,
+        { ...baseTask, id: TASK_2, subject: 'Inspect changes', status: 'pending', resourceBlockedBy: [TASK_1],
+          reads: [{ ...resource, version: 'current' }] },
+      ],
+      resources: [{
+        id: 'path:src/base.ts' as NonNullable<TeamProjection['resources']>[number]['id'], resource,
+        readers: [], writers: [], waitingReaders: [TASK_2], waitingWriters: [],
+      }],
+    }
+    const translate = makeTranslate(en) as TeamTaskContentProps['t']
+    const itemId = resourceActivities(team, translate)[0]!.id
+    render(<TeamTaskContent {...{ itemId, useProjection: useProjectionOf(team), t: translate } as TeamTaskContentProps} />)
+    const filter = screen.getByRole('option', { name: en.resourceDependencies }) as HTMLOptionElement
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: filter.value } })
+    expect(screen.queryByText(/Implement runtime/)).toBeNull()
+    fireEvent.click(screen.getByText(/Inspect changes/))
+    const jump = screen.getByRole('button', { name: resource.path })
+    expect(jump.parentElement?.textContent).toContain(en.readsCurrent)
+    fireEvent.click(jump)
+    expect(document.activeElement?.textContent).toContain('src/base.ts · Reads 0 · Writes 0')
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'conflicts' } })
+    expect(screen.queryByText(/Inspect changes/)).toBeNull()
+  })
+
   it('shows occupancy, task sources and holder filters in the shared panel', () => {
     const team: TeamProjection = {
       enabled: true,

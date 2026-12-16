@@ -105,10 +105,13 @@ export function registerAgentTeamUi(ctx: ClientContext): void {
         },
       }), 'client-ui-agent-team: activity')
     })
-    ctx.slots.inject('conversation.session.panel.activity.item.content', () => ctx.slots.register({
-      name: 'conversation.session.panel.activity.item.content',
-      key: id,
-      locale: NS,
-    }, TeamTaskContent))
   }
+  ctx.slots.inject('conversation.session.panel.activity.item.content', function* () {
+    yield ctx.slots.register({
+      name: 'conversation.session.panel.activity.item.content', key: 'shared-tasks', locale: NS,
+    }, TeamTaskContent)
+    yield ctx.slots.register({
+      name: 'conversation.session.panel.activity.item.content', key: 'team-resources', locale: NS,
+    }, TeamTaskContent)
+  })
 }
