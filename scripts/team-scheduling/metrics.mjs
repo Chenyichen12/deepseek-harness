@@ -43,8 +43,9 @@ function summarize(label) {
   const root = roots[0]
   let steps = 0, tokens = 0, usageCount = 0, leadSteps = 0, checks = 0, repeatedChecks = 0
   let staleEdits = 0, shellCalls = 0, failedFileCalls = 0, deniedChanges = 0, escalations = 0, unclosedTurns = 0
-  let deniedEdits = 0, hotspotNotices = 0
-  const writesSeen = [], edges = [], models = new Set(), toolErrors = []
+  let deniedEdits = 0, hotspotNotices = 0, waitCalls = 0, decisionWaits = 0
+  let schedule, runningChecks = 0, repeatedRunningChecks = 0, reviewChecks = 0
+  const readsSeen = new Map(), mismatches = [], writesSeen = [], edges = [], models = new Set(), toolErrors = []
   for (const { header, events } of sessions) {
     const lead = header.id === root.header.id
     let start, revision = 0
@@ -67,8 +68,11 @@ function summarize(label) {
         }
       }
       if (['team/task','team/resource-wait','team/schedule','subagent/catalog','user/message'].includes(type)) revision++
+      if (lead && type === 'team/schedule') schedule = data.schedule.status
       if (type === 'tool/call') {
         const { name, callId } = data
+        if (lead && name === 'wait_agent') waitCalls++
+        if (lead && name === 'team_schedule_wait') decisionWaits++
         let args
         try { args = JSON.parse(data.arguments) } catch (error) {
           if (!(error instanceof SyntaxError)) throw error
@@ -76,13 +80,18 @@ function summarize(label) {
         }
         if (lead && ['list_agents','team_task_list','team_task_get','team_schedule_status','team_resource_list','team_resource_get'].includes(name)) {
           checks++
+          if (schedule === 'running') runningChecks++
+          if (schedule === 'review') reviewChecks++
           const key = name+data.arguments
-          if (queries.get(key) === revision) repeatedChecks++
+          if (queries.get(key) === revision) {
+            repeatedChecks++
+            if (schedule === 'running') repeatedRunningChecks++
+          }
           queries.set(key,revision)
         }
         if (['pwsh','bash'].includes(name)) shellCalls++
         if (args?.action === 'escalate' || name === 'team_escalate') escalations++
-        calls.set(callId, { start:time, paths:writes(name,args ?? {}), name })
+        calls.set(callId, { start:time, paths:writes(name,args ?? {}), readPath:name === 'read' && args?.file_path, name })
       }
       if (type !== 'tool/result') continue
       const m = data.message
@@ -92,11 +101,19 @@ function summarize(label) {
         const code = data.meta?.error?.code ?? data.meta?.code
         toolErrors.push({tool:call.name, agent:header.id, time, code:typeof code==='string' ? code : null})
       }
+      if (call.readPath && !m.isError) {
+        const key = JSON.stringify([header.id, pathKey(cwd,call.readPath)])
+        const times = readsSeen.get(key) ?? []
+        times.push(time)
+        readsSeen.set(key,times)
+      }
       const result = JSON.stringify(m.content)
       if (m.isError && /TEAM_RESOURCE_CONFLICT|"conflicts"|Coordinate via send_message/i.test(result)) deniedChanges++
       if (m.isError && call.paths.length) {
         failedFileCalls++
-        if (/modified since|stale|changed since|concurrent modification|newer than/i.test(result)) staleEdits++
+        if (/hunk .*does not match|old.string.*not found|old_string.*not found/i.test(result)) {
+          mismatches.push({agent:header.id, files:call.paths.map(p=>pathKey(cwd,p)), start:call.start})
+        } else if (/modified since|stale|changed since|concurrent modification|newer than/i.test(result)) staleEdits++
       }
       for (const file of new Set(call.paths)) {
         writesSeen.push({file:pathKey(cwd,file),agent:header.id,start:call.start,end:time,error:!!m.isError})
@@ -113,6 +130,13 @@ function summarize(label) {
     peak = Math.max(peak,count)
     timeline.push({ms:time-root.header.createdAt,running:count})
   }
+  // A rejected patch alone does not establish that a different agent changed its input.
+  const interveningWrites = mismatches.filter(m => m.files.some(file => {
+    const lastRead = readsSeen.get(JSON.stringify([m.agent,file]))?.findLast(t=>t<=m.start)
+    return lastRead !== undefined && writesSeen.some(w=>w.agent!==m.agent && !w.error &&
+      w.file===file && w.start>=lastRead && w.end<=m.start)
+  })).length
+  staleEdits += interveningWrites
   let overlappingWrites = 0
   for (const [i,a] of writesSeen.entries()) {
     for (const b of writesSeen.slice(i+1)) {
@@ -120,13 +144,13 @@ function summarize(label) {
     }
   }
   const tasks = new Map(), waits = new Set(), blockedIds = new Set()
-  let waitMs = 0, since, workerTasks = 0, episodes = 0, peakBlocked = 0, schedule
+  let waitMs = 0, since, workerTasks = 0, episodes = 0, peakBlocked = 0
   const contention = []
   for (const { type,time,data } of root.events) {
     if (since !== undefined) waitMs += waits.size*(time-since)
     since = time
     if (type === 'user/message' && data.source?.kind === 'team-notice' && /hotspot/i.test(JSON.stringify(data.content))) hotspotNotices++
-    if (type === 'team/schedule') schedule = data.schedule.status
+
     if (!['team/task','team/resource-wait'].includes(type)) continue
     if (type === 'team/resource-wait') { deniedEdits++; continue }
     const t = data.task
@@ -154,9 +178,10 @@ function summarize(label) {
     label, checkout, scenario, models:[...models], ...runtime, schedule, peak,
     meanActive: runtime.elapsedMs ? area/runtime.elapsedMs : null,
     children:sessions.length-1, turns:edges.length/2, unclosedTurns, leadSteps, steps, checks, repeatedChecks,
+    waitCalls, decisionWaits, runningChecks, repeatedRunningChecks, reviewChecks,
     tokens:usageCount ? tokens : null, usageCount, tasks:tasks.size, workerTasks, escalations,
     blockedTasks:blockedIds.size, episodes, waitMs, peakBlocked, deniedChanges, deniedEdits, hotspotNotices,
-    writes:writesSeen.length, shellCalls, failedFileCalls, staleEdits, overlappingWrites,
+    interveningWrites, patchMismatches:mismatches.length, writes:writesSeen.length, shellCalls, failedFileCalls, staleEdits, overlappingWrites,
     sharedWriteFiles:[...new Set(writesSeen.map(w=>w.file))].filter(f=>new Set(writesSeen.filter(w=>w.file===f).map(w=>w.agent)).size>1),
     failedSuites:test.numFailedTestSuites ?? null,
     passed:test.numPassedTests ?? null, total:test.numTotalTests ?? null, successful:test.success===true && test.numTotalTests>0 && runtime.code===0,

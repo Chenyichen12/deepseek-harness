@@ -11,9 +11,9 @@ const store = join(root, '.artifacts/team-benchmark')
 const upstream = join(store, 'upstream')
 const pin = '7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f'
 const [tree, scenario, label, mode = 'live'] = process.argv.slice(2)
-const sizes = { independent: 10, shared: 20, registry: 10, stages: 20, dynamic: 20, stress: 50, fixed: 10 }
+const sizes = { independent: 10, shared: 20, registry: 10, stages: 20, dynamic: 20, stress: 50, fixed: 10, contention: 5 }
 if (!tree || !Object.hasOwn(sizes, scenario) || !label || !/^[a-z0-9_-]+$/i.test(label) || !['live','proof','prepare'].includes(mode)) {
-  throw new Error('Usage: node scripts/team-scheduling/run.mjs <checkout> <independent|shared|registry|stages|dynamic|stress|fixed> <unique-label> [live|proof|prepare]')
+  throw new Error('Usage: node scripts/team-scheduling/run.mjs <checkout> <independent|shared|registry|stages|dynamic|stress|fixed|contention> <unique-label> [live|proof|prepare]')
 }
 if (mode === 'live' && !process.env.DEEPSEEK_API_KEY) throw new Error('Export DEEPSEEK_API_KEY for live runs')
 mkdirSync(store, { recursive: true })
@@ -35,7 +35,7 @@ const tasks = Array.from({length: sizes[scenario]}, (_, i) => {
   const name = names[i % names.length]
   return { name, id: scenario === 'stress' ? 'variant-' + (i + 1) + '-' + name : name }
 })
-const registry = ['registry', 'stages', 'dynamic', 'fixed'].includes(scenario)
+const registry = ['registry', 'stages', 'dynamic', 'fixed', 'contention'].includes(scenario)
 const shared = ['shared', 'stages', 'dynamic'].includes(scenario)
 const prompt = [
   'Use Agent Teams and parallel workers to implement every JavaScript module listed in modules.txt in this workspace. Maximize useful concurrency. All workers share this checkout. Coordinate edits. Each directory has instructions and tests. Preserve public names, module paths and tests. No external dependencies or network. Only edit solution files and requested integration files. An external evaluator runs the complete test suite after you finish. Do not build a test harness, install dependencies, search outside the workspace, or run the full suite yourself. Deliver working code.',
@@ -43,6 +43,7 @@ const prompt = [
   registry && 'Expose every implementation as an ES module namespace keyed by its directory name in the default export of index.js. Preserve all entries.',
   scenario === 'stages' && 'Also export two named arrays named first and second from groups.js containing the namespaces imported from the registry in modules.txt order, split evenly.',
   scenario === 'dynamic' && 'Implement additional integration requirements discovered in individual instructions. Declare newly discovered outputs and dependencies before accessing them.',
+  scenario === 'contention' && 'Controlled contention experiment: before starting workers, publish exactly five independent implementation tasks. Each must initially declare both its own solution file and index.js for writing, using the available Team APIs. Each module needs a registry entry. Start workers with as much safe parallelism as possible. Coordinate how to preserve all entries. You may adjust the division of work after dispatch starts. Use only read, edit, write or apply_patch for file operations. Do not run commands. Do not poll workers.',
   scenario === 'fixed' && 'For this controlled case use exactly one task per module, then one integration task depending on all module tasks, with no other tasks.',
   'Wait for all work to finish. Report any unresolved errors.'
 ].filter(Boolean).join(' ')

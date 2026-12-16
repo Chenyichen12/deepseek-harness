@@ -3,6 +3,9 @@
  * Run node scripts/team-scheduling/compare.mjs <baseline> <candidate> <prefix> [scenario ...]
  * from the harness root. TEAM_BENCH_LANES controls concurrent scenarios, default one.
  * Use a fresh prefix for a new comparison. Existing complete samples resume without extra calls.
+ * Select contention explicitly to start five tasks with the same registry output.
+ * Each scenario runs one warm-up and three measured pairs. Session logs stay under
+ * .artifacts/team-benchmark. Treat the logs as private and expect model usage charges.
  * This adapts Aider Polyglot JavaScript exercises with repository integration requirements.
  * Results are specific to the chosen lane count and workload, not official Aider scores.
  */
@@ -16,7 +19,7 @@ const store = join(here, '../../.artifacts/team-benchmark')
 const [baseline, candidate, prefix, ...selected] = process.argv.slice(2)
 if (!prefix || !/^[\w-]+$/.test(prefix)) throw new Error('Supply two built checkouts and a unique run prefix')
 const scenarios = ['independent', 'shared', 'registry', 'stages', 'dynamic', 'stress', 'fixed']
-if (selected.some(s => !scenarios.includes(s))) throw new Error('Unknown scenario')
+if (selected.some(s => s !== 'contention' && !scenarios.includes(s))) throw new Error('Unknown scenario')
 const queue = selected.length ? [...new Set(selected)] : scenarios
 const lanes = Number(process.env.TEAM_BENCH_LANES ?? 1)
 if (!Number.isSafeInteger(lanes) || lanes < 1 || lanes > scenarios.length) throw new Error('Invalid TEAM_BENCH_LANES')
@@ -25,6 +28,8 @@ const median = numbers => numbers.slice().sort((a,b) => a-b)[Math.floor(numbers.
 const fields = [
   'elapsedMs', 'peak', 'meanActive', 'children', 'leadSteps', 'checks', 'repeatedChecks', 'workerTasks',
   'blockedTasks', 'episodes', 'waitMs', 'escalations', 'staleEdits', 'overlappingWrites', 'failedFileCalls', 'tokens',
+  'runningChecks', 'repeatedRunningChecks', 'reviewChecks', 'waitCalls', 'decisionWaits',
+  'hotspotNotices', 'patchMismatches', 'interveningWrites',
 ]
 const commit = path => execFileSync('git', ['-C', path, 'rev-parse', 'HEAD'], {encoding:'utf8'}).trim()
 const versions = { baseline:commit(baseline), candidate:commit(candidate) }
