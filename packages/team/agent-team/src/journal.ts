@@ -55,19 +55,25 @@ export class TeamJournal {
   }
 
   /**
-   * Append and flush one task revision.
+   * Publish task revisions within one Team transaction, then flush before any worker launch.
    * @param root - live tree root whose Session stores the task.
-   * @param task - complete committed task revision.
+   * @param revisions - one task update or a batch of reservations.
    * @throws TEAM_TASK_PERSISTENCE_UNCONFIRMED after append when flush fails or has no listener; read the task before retrying.
    */
-  async appendAndFlush(root: Agent, task: TeamTaskSnapshot): Promise<void> {
-    root.session.append('team/task', { version: 3, teamId: brandString<TeamId>(root.id), task })
+  async appendAndFlush(root: Agent, revisions: TeamTaskSnapshot | TeamTaskSnapshot[]): Promise<void> {
+    const tasks = Array.isArray(revisions) ? revisions : [revisions]
+    const first = tasks[0]
+    if (!first) return
+    const teamId = brandString<TeamId>(root.id)
+    for (const task of tasks) root.session.append('team/task', { version: 3, teamId, task })
     try {
       const participated = await this.ctx.sessions.flush(root.session)
       if (!participated) throw new Error('No session durability listener participated')
     } catch (error: unknown) {
       throw new TeamError(
-        `task "${task.id}" revision ${task.revision} is visible, but persistence was not confirmed; read the task before retrying`,
+        tasks.length === 1
+          ? `task "${first.id}" revision ${first.revision} is visible, but persistence was not confirmed; read the task before retrying`
+          : 'Task reservations are visible but persistence is unconfirmed. Inspect the board before resuming.',
         'TEAM_TASK_PERSISTENCE_UNCONFIRMED',
         { cause: error },
       )

@@ -89,6 +89,81 @@ function targets(task: TeamTaskSnapshot) {
   return result
 }
 
+/** Parent scope identities used by the path index. Only declared directories grant descendant access.
+ * @param resource - normalized declaration.
+ * @returns keys of its strict parent directories.
+ */
+export function ancestors(resource: TeamResource): TeamResourceId[] {
+  const ids: TeamResourceId[] = []
+  for (let i = resource.path.indexOf('/'); i !== -1; i = resource.path.indexOf('/', i + 1)) {
+    ids.push(resourceId({ ...resource, path: resource.path.slice(0, i), type: 'directory' }))
+  }
+  return ids
+}
+
+interface IndexedTask {
+  position: number
+  task: TeamTaskSnapshot
+}
+
+/** Task positions for one resource and each of its descendant scopes. */
+class ScopeIndex {
+  private readonly exact = new Map<TeamResourceId, IndexedTask[]>()
+  private readonly descendants = new Map<TeamResourceId, IndexedTask[]>()
+
+  add(resource: TeamResource, entry: IndexedTask) {
+    const append = (map: Map<TeamResourceId, IndexedTask[]>, id: TeamResourceId) => {
+      const bucket = map.get(id)
+      if (bucket) bucket.push(entry)
+      else map.set(id, [entry])
+    }
+    append(this.exact, resourceId(resource))
+    for (const id of ancestors(resource)) append(this.descendants, id)
+  }
+
+  collect(resource: TeamResource, positions: Set<IndexedTask>) {
+    const key = resourceId(resource)
+    for (const position of this.exact.get(key) ?? []) positions.add(position)
+    for (const id of ancestors(resource)) {
+      for (const position of this.exact.get(id) ?? []) positions.add(position)
+    }
+    if (resource.type === 'directory') {
+      for (const position of this.descendants.get(key) ?? []) positions.add(position)
+    }
+  }
+}
+
+/** Candidate index for a fixed set of task snapshots in one dispatch round. */
+export class ResourceIndex {
+  private readonly readers = new ScopeIndex()
+  private readonly writers = new ScopeIndex()
+
+  /** @param tasks - immutable grants or candidates in board order. */
+  constructor(tasks: readonly TeamTaskSnapshot[]) {
+    tasks.forEach((task, position) => {
+      const grant = targets(task)
+      const entry = { task, position }
+      for (const resource of grant.reads) this.readers.add(resource, entry)
+      for (const resource of grant.writes) this.writers.add(resource, entry)
+    })
+  }
+
+  /** Resolve actual overlaps only among tasks sharing a relevant scope.
+   * @param task - proposed work or edited task.
+   * @returns ordered conflicts matching the direct scan.
+   */
+  conflicts(task: TeamTaskSnapshot): TeamConflict[] {
+    const requested = targets(task)
+    const positions = new Set<IndexedTask>()
+    for (const resource of requested.reads) this.writers.collect(resource, positions)
+    for (const resource of requested.writes) {
+      this.readers.collect(resource, positions)
+      this.writers.collect(resource, positions)
+    }
+    return conflicts(task, [...positions].sort((a, b) => a.position - b.position).map(entry => entry.task))
+  }
+}
+
 /** Compare a candidate against holders or other proposed assignments.
  * @param task - candidate task.
  * @param holders - tasks to compare.

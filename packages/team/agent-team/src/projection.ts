@@ -50,7 +50,7 @@ const activitySchema = z.array(z.union([
 ]))
 const scheduleSchema = z.object({
   writeHotspotThreshold: positiveSafeInteger.min(2).optional(),
-  plan: z.array(z.string().min(1)).optional(),
+  plan: z.array(z.string().min(1).max(200)).optional(),
   goal: z.string().trim().min(1).optional(),
   status: statusSchema,
   running: nonNegativeSafeInteger, limit: positiveSafeInteger, revision: nonNegativeSafeInteger, reason: z.string().optional(),

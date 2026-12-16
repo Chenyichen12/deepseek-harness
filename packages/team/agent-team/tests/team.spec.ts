@@ -1116,6 +1116,25 @@ describe('Team automatic dispatch', () => {
     }
   })
 
+  it('pauses without launching any worker when a batch reservation flush is unconfirmed', async () => {
+    const { ctx, lead, adapter } = await setup([])
+    const board = ctx.agentTeams
+    for (const subject of ['a', 'b', 'c']) {
+      await board.createTask(lead, { subject, description: subject, reads: [], writes: [] })
+    }
+    const flush = ctx.sessions.flush.bind(ctx.sessions)
+    const save = vi.spyOn(ctx.sessions, 'flush')
+      .mockImplementationOnce(session => flush(session))
+      .mockResolvedValueOnce(false)
+    await board.schedule(lead, 'start')
+    await vi.waitFor(async () => {
+      expect(await board.schedule(lead, 'status')).toMatchObject({ status: 'paused', reason: expect.stringContaining('unconfirmed') })
+    })
+    expect(save).toHaveBeenCalledTimes(3)
+    expect(board.listTasks(lead).map(t => t.status)).toEqual(['dispatching', 'dispatching', 'dispatching'])
+    expect(adapter.requests).toHaveLength(0)
+  })
+
   it('fills fifty slots while leaving excess independent work on the board', async () => {
     const { ctx, lead, adapter } = await setup(Array.from({ length: 50 }, () => 'hang' as const))
     const board = ctx.agentTeams

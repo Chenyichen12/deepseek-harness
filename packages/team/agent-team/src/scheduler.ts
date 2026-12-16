@@ -8,25 +8,34 @@ import type {} from '@deepseek-ai/dsh-subagent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { TeamError } from './error.ts'
 import type { TeamJournal } from './journal.ts'
-import { conflicts, holds } from './resources.ts'
+import { ResourceIndex, holds } from './resources.ts'
 import { diagnose } from './diagnostics.ts'
-import { taskReady } from './task-view.ts'
+import { readyTasks } from './dependencies.ts'
 import type { TeamSchedule, TeamTaskId, TeamTaskSnapshot } from './types.ts'
 
-/** Pick a low-contention task, protecting repeatedly bypassed writers.
- * @param candidates - ready tasks in creation order.
- * @param age - dispatch counts since each writer became ready.
+/** Select a maximal compatible batch, protecting repeatedly bypassed writers.
+ * @param candidates - tasks eligible for reservation in creation order.
+ * @param age - dispatch rounds since each writer became eligible.
  * @param threshold - bypass limit.
- * @returns the next compatible task, if any.
+ * @param slots - available execution slots.
+ * @returns selected tasks in dispatch order.
  */
-export function pickTask(candidates: TeamTaskSnapshot[], age: Map<TeamTaskId, number>, threshold: number) {
-  if (!candidates.length) return
-  const overdue = candidates.find(t => (age.get(t.id) ?? 0) >= threshold)
-  const scores = candidates.map(task => ({ task, count: new Set(conflicts(task, candidates).map(item => item.taskId)).size }))
-  const selected = overdue ?? scores.reduce((a, b) => a.count <= b.count ? a : b).task
-  for (const task of candidates) {
-    if (task === selected) age.delete(task.id)
-    else if (task.writeScopes.length) age.set(task.id, (age.get(task.id) ?? 0) + 1)
+export function pickTasks(candidates: TeamTaskSnapshot[], age: Map<TeamTaskId, number>, threshold: number, slots: number) {
+  const index = new ResourceIndex(candidates)
+  const ranked = candidates.map((task) => {
+    const neighbors = new Set(index.conflicts(task).map(item => item.taskId))
+    return { task, neighbors, rank: (age.get(task.id) ?? 0) >= threshold ? -1 : neighbors.size }
+  }).sort((a, b) => a.rank - b.rank)
+  const excluded = new Set<TeamTaskId>()
+  const selected: TeamTaskSnapshot[] = []
+  for (const { task, neighbors } of ranked) {
+    if (selected.length < slots && !excluded.has(task.id)) {
+      selected.push(task)
+      age.delete(task.id)
+      for (const id of neighbors) excluded.add(id)
+    } else if (slots && task.writeScopes.length) {
+      age.set(task.id, (age.get(task.id) ?? 0) + 1)
+    }
   }
   return selected
 }
@@ -150,9 +159,9 @@ export class TeamScheduler {
    */
   async control(action: 'start' | 'resume' | 'pause' | 'finish', revision?: number, goal?: string, plan?: string[]) {
     const milestones = plan?.map(entry => entry.trim())
-    if (milestones && ((action !== 'start' && action !== 'resume') || milestones.includes('') ||
+    if (milestones && ((action !== 'start' && action !== 'resume') || milestones.some(entry => !entry || entry.length > 200) ||
       new Set(milestones).size !== milestones.length)) {
-      throw new TeamError('Use unique nonempty milestones only on start or resume', 'TEAM_INVALID_ARGUMENT')
+      throw new TeamError('Use unique milestones (1-200 characters) only on start or resume', 'TEAM_INVALID_ARGUMENT')
     }
     if (goal !== undefined && (action !== 'start' || !goal.trim())) {
       throw new TeamError('Provide a nonempty goal only when starting dispatch', 'TEAM_INVALID_ARGUMENT')
@@ -241,23 +250,27 @@ export class TeamScheduler {
     const root = this.root
     while (this.active && this.dirty) {
       this.dirty = false
-      const reservation = await this.journal.transact(root.id, async () => {
+      const reservations = await this.journal.transact(root.id, async () => {
         const state = this.journal.state(root)
         if (!this.active || !state.enabled) return
         const holders = state.tasks.filter(holds)
-        const pending = state.tasks.filter(t => t.status === 'pending' && taskReady(state, t))
-        for (const task of pending) {
-          if (task.writeScopes.length && conflicts(task, holders).length) this.age.set(task.id, (this.age.get(task.id) ?? 0) + 1)
-        }
-        const priority = pending.filter(t => (this.age.get(t.id) ?? 0) >= this.threshold)
-        const ready = pending.filter(t => !conflicts(t, holders).length &&
-          (priority.includes(t) || !conflicts(t, priority).length))
         const { running, limit } = this.ctx.subagents.capacityOf(root)
-        const idle = [...this.workers].find(id => !this.starting.has(id) && this.ctx.agents.get(id)?.status === 'idle' && !holders.some(t => t.ownerId === id))
-        // A child may still be resolving its working directory before runtime admission.
+        const busy = new Set(holders.map(task => task.ownerId))
+        const idle = [...this.workers].filter(id => !this.starting.has(id) && !busy.has(id) && this.ctx.agents.get(id)?.status === 'idle')
         const admitting = [...this.starting].filter(id => !this.ctx.agents.get(id)).length
-        const task = idle || running + admitting < limit ? pickTask(ready, this.age, this.threshold) : undefined
-        if (!task) {
+        const slots = idle.length + Math.max(0, limit - running - admitting)
+        const pending = slots ? readyTasks(state) : []
+        const grants = new ResourceIndex(holders)
+        const priority = new ResourceIndex(pending.filter(t => (this.age.get(t.id) ?? 0) >= this.threshold))
+        const waiting: TeamTaskId[] = []
+        const ready = pending.filter((task) => {
+          if (!grants.conflicts(task).length &&
+            ((this.age.get(task.id) ?? 0) >= this.threshold || !priority.conflicts(task).length)) return true
+          if (task.writeScopes.length) waiting.push(task.id)
+          return false
+        })
+        const selected = pickTasks(ready, this.age, this.threshold, slots)
+        if (!selected.length) {
           const done = !this.starting.size && !this.workers.size && state.tasks.every(t => t.status === 'completed' || t.status === 'deleted')
           const blocked = !done && !this.starting.size && !this.workers.size &&
             (!holders.length || holders.some(t => t.ownerId && !this.ctx.agents.get(t.ownerId)))
@@ -268,25 +281,30 @@ export class TeamScheduler {
           }
           return
         }
-        const ownerId = idle ?? brandString<SessionId>(randomUUID())
-        const reserved: TeamTaskSnapshot = { ...task, status: 'dispatching', ownerId, revision: task.revision + 1 }
-        if (idle) this.unsent.add(idle)
+        for (const id of waiting) this.age.set(id, (this.age.get(id) ?? 0) + 1)
+        const batch = selected.map((task, i) => {
+          const ownerId = idle[i] ?? brandString<SessionId>(randomUUID())
+          const reserved: TeamTaskSnapshot = { ...task, status: 'dispatching', ownerId, revision: task.revision + 1 }
+          if (idle[i]) this.unsent.add(ownerId)
+          return { task: reserved, ownerId, reuse: !!idle[i] }
+        })
         try {
-          await this.journal.appendAndFlush(root, reserved)
+          await this.journal.appendAndFlush(root, batch.map(item => item.task))
         } catch (error: unknown) {
-          this.unsent.delete(ownerId)
+          for (const item of batch) this.unsent.delete(item.ownerId)
           throw error
         }
-        if (!idle) this.workers.add(ownerId)
-        return { task: reserved, ownerId, reuse: !!idle }
+        for (const item of batch) if (!item.reuse) this.workers.add(item.ownerId)
+        return batch
       })
-      if (!reservation) continue
-      const { task, ownerId, reuse } = reservation
-      this.starting.add(ownerId)
-      void this.launch(task, ownerId, reuse).catch((error: unknown) => this.suspend(error)).finally(() => {
-        this.starting.delete(ownerId)
-        this.wake()
-      })
+      if (!reservations) continue
+      for (const { task, ownerId, reuse } of reservations) {
+        this.starting.add(ownerId)
+        void this.launch(task, ownerId, reuse).catch((error: unknown) => this.suspend(error)).finally(() => {
+          this.starting.delete(ownerId)
+          this.wake()
+        })
+      }
       this.dirty = true
     }
   }
