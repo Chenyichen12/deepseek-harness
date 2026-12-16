@@ -220,7 +220,7 @@ function contextOf(logs: readonly string[]): NormalizeContext {
   return {
     sessionIds: headers.flatMap(header => typeof header.id === 'string' ? [header.id] : []),
     cwd,
-    cwdAliases: [cwd.split(sep).join('/')],
+    cwdAliases: [cwd.split(sep).join('/'), JSON.stringify(cwd).slice(1, -1)],
   }
 }
 
@@ -1100,6 +1100,13 @@ async function verifyHeaders(
     schemaSets[index] as unknown[],
   ))
 
+  // Team workers share the pinned parent catalog except for Lead-only schedule controls.
+  const leadControls = new Set([
+    'team_schedule_start', 'team_schedule_pause', 'team_schedule_resume', 'team_schedule_finish', 'team_schedule_wait',
+  ])
+  const workerSchemas = scenario.manifest.composition === 'team-targets'
+    ? schemas.initial.filter(schema => !leadControls.has((schema as { name: string }).name))
+    : undefined
   const childPrompts = new Map<number, string>()
   const childSchemas = new Map<number, unknown[][]>()
   for (const index of scenario.manifest.header.childSystemPrompts ?? []) {
@@ -1122,7 +1129,7 @@ async function verifyHeaders(
           : normalizedSystemPrompts(expectedLogs[logIndex]!, expectedContext).length)
     }
     for (const [index, header] of headers.entries()) {
-      const selectedSchemas = childSchemas.get(logIndex)?.[index]
+      const selectedSchemas = childSchemas.get(logIndex)?.[index] ?? (logIndex > 0 ? workerSchemas : undefined)
       const base = reconstructed[index] ?? reconstructed[0]
       // Child model choices are pinned by their complete Session; shared pins own prompt and tool declarations.
       const configured = logIndex === 0 ? base : { ...base as JsonObject, config: (childHeaders[index] as JsonObject).config }
@@ -1476,6 +1483,8 @@ describe('headless recorded-session snapshots', () => {
       const patchSources = [
         join(baseComposition.dir, 'cordis.yml'),
         ...composition === baseComposition && !replaying ? [] : [compositionPatch],
+        ...replaying && process.platform === 'win32' && ['team-targets', 'team-session-mode'].includes(scenario.manifest.composition)
+          ? [fileURLToPath(new URL('../../packages/team/agent-team/tests/team-replay.patch.yml', import.meta.url))] : [],
         ...model === undefined ? [] : [join(baseComposition.dir, 'model.cordis.yml')],
         ...existsSync(join(scenario.dir, 'runtime.cordis.yml')) ? [join(scenario.dir, 'runtime.cordis.yml')] : [],
       ]

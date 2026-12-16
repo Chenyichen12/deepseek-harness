@@ -12,7 +12,7 @@
 import { existsSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, delimiter, join } from 'node:path'
+import { basename, delimiter, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
@@ -496,6 +496,8 @@ function contextOf(logs: readonly { content: string; header: Record<string, unkn
   return {
     sessionIds: logs.flatMap(log => typeof log.header.id === 'string' ? [log.header.id] : []),
     cwd,
+    // File policy and runtime context quote the workspace as JSON inside a text block.
+    cwdAliases: [cwd.split(sep).join('/'), JSON.stringify(cwd).slice(1, -1)],
   }
 }
 
@@ -518,10 +520,11 @@ async function fixtureFiles(scenario: CorpusScenario): Promise<string[]> {
 
 async function hydrateReplayFixtures(scenario: CorpusScenario, cwd: string): Promise<string[]> {
   const root = join(cwd, '.replay-fixtures')
+  const escapedCwd = JSON.stringify(cwd).slice(1, -1)
   await mkdir(root, { recursive: true })
   return Promise.all((await fixtureFiles(scenario)).map(async (source) => {
     const destination = join(root, basename(source))
-    await writeFile(destination, (await readFile(source, 'utf8')).replaceAll('{{cwd}}', cwd))
+    await writeFile(destination, (await readFile(source, 'utf8')).replaceAll('{{cwd}}', () => escapedCwd))
     return destination
   }))
 }
@@ -684,7 +687,7 @@ function materializeInput(
   const attachments = new Map(scenario.manifest.input?.attachments?.map(attachment => [attachment.id, attachment]))
   const replace = (value: unknown): unknown => {
     if (typeof value === 'string') {
-      let output = value.replaceAll('{{cwd}}', cwd)
+      let output = value.replaceAll('{{cwd}}', () => cwd)
       output = output.replace(/\{\{session:([1-9]\d*)\}\}/g, (_token, ordinal: string) => {
         const live = liveSessions[Number(ordinal) - 1]
         if (live === undefined) throw new Error(`${scenario.name}: session token ${ordinal} has not bound`)
@@ -860,6 +863,8 @@ async function runScenario(scenario: CorpusScenario): Promise<{
   const patches = [
     ...legacySdkCompositions.has(scenario.manifest.composition) ? [legacySdkContextPatch] : [],
     ...authoredPatches(scenario, !recording),
+    ...!recording && process.platform === 'win32' && ['sdk-team-default-enabled', 'sdk-team-session-mode'].includes(scenario.manifest.composition)
+      ? [fileURLToPath(new URL('../../packages/team/agent-team/tests/team-replay.patch.yml', import.meta.url))] : [],
     ...assertions.patches ?? [],
     ...assertions.resume?.replayPatch !== undefined && !recording ? [assertions.resume.replayPatch] : [],
   ]

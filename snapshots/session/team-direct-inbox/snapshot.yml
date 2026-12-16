@@ -3,6 +3,8 @@ scenario: team-direct-inbox
 profile: headless
 composition: team-targets
 recording: authored
+# The child runs a POSIX shell loop and records its SIGTERM exit.
+platform: posix
 header:
   class: team-targets
   systemPromptSource: team-targets

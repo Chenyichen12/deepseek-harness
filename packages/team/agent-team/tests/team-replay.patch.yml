@@ -1,0 +1,22 @@
+# Team recordings pin the Bash schema and never run a command. A shell call
+# must fail inside the replay instead of looking for a host shell.
+- id: tool-pwsh
+  disabled: true
+
+- id: pwsh-sandbox
+  disabled: true
+
+- id: bash-sandbox
+  disabled: false
+
+- id: tool-bash
+  disabled: false
+
+- id: sandbox
+  config:
+    runnerCommand:
+      - !!js process.execPath
+      - -e
+      - 'throw new Error("Unexpected shell command in Team replay")'
+    runnerFailureSignatures:
+      - 'Unexpected shell command in Team replay'
