@@ -27,11 +27,11 @@ const REMOVED_CONFIG_KEYS = ['interrupt', 'freshProvider', 'forkProvider'] as co
 /** Model-facing collaboration guidance shared by Lead and teammates. */
 const TEAM_POLICY = `Agent Teams is available in this session.
 
-Anyone can create tasks at any time. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers run together. Pending producers run before consumers and overlapping writers take turns. The graph infers order. Reserve blocked_by for other prerequisites.
+Anyone may create tasks. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers share access. The graph orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
 
-The Lead sets a short plan and publishes independent tasks across milestones together. Start once with team_schedule_start, goal and plan. The scheduler fills slots. While work runs, call team_schedule_wait alone. Do not poll workers or the board. At a milestone or exception, advance the plan and publish more independent work. For a bottleneck, use team_graph to find what unlocks others and team_graph_plan to compare options. Consider narrower scopes, one integration owner or necessary serialization. Keep unrelated work running. Verify outputs before team_schedule_finish.
+The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. While work runs, call team_schedule_wait alone. Do not poll workers or the board. Advance the plan at milestones and exceptions. On Resource hold review, inspect the holder, actual waits and unlocks in team_graph. Preview alternatives with team_graph_plan. Adjust pending work or ask the owner to narrow access safely. Never revoke a worker's active access. Split remaining work only where independent. A single integration owner or continued serialization may fit better. Verify outputs before team_schedule_finish.
 
-Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Before changing access, use team_task_update with edit. Replace changed lists, omit unchanged ones and use [] to clear. Wait for success. Negotiate conflicts with holders via send_message, then escalate if unresolved. For a cycle or a pending producer, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.`
+Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. After last use, edit to release finished scopes. Publish stable outputs before releasing writes so others can safely consume them. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.`
 
 const RESOURCE = {
   type: 'object', additionalProperties: false,
@@ -182,7 +182,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   })
   ctx.effect(() => tools.register(defineTool({
     name: 'team_graph', host: 'independent',
-    description: 'Inspect board totals and a page of tasks and ordering edges. Edges point from prerequisite to dependent. Tasks sharing a cycle label must be replanned.',
+    description: 'Inspect tasks and edges from prerequisite to dependent. Shared cycle labels flag deadlocks. Each hold highlights one resource. waiterMs sums current wait durations. reviewed means the Lead was notified.',
     parameters: {
       task_id: { type: 'string', description: 'Focus on this task. Omit when filtering by resource.' },
       resource: { ...RESOURCE, description: 'Focus on overlapping scopes.' },
@@ -195,6 +195,10 @@ export function apply(ctx: Context, config: Config = {}): void {
         id: { type: 'string', required: true }, revision: COUNT, status: STATUS, owner: { type: 'string' },
         ready: { type: 'boolean', required: true }, blockers: COUNT, dependents: COUNT, unlocks: COUNT,
         cycle: { type: 'string' }, access: GRAPH_ACCESS, request: GRAPH_ACCESS,
+        hold: { type: 'object', additionalProperties: false, properties: {
+          resource: { type: 'string', required: true }, heldMs: COUNT, oldestWaitMs: COUNT,
+          waiterMs: COUNT, waiting: COUNT, reviewed: { type: 'boolean', required: true },
+        } },
       } } },
       edges: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
         from: { type: 'string', required: true }, to: { type: 'string', required: true },
@@ -216,12 +220,13 @@ export function apply(ctx: Context, config: Config = {}): void {
   })), 'tool-agent-team.team_graph')
   ctx.effect(() => tools.register(defineTool({
     name: 'team_graph_plan', host: 'independent',
-    description: 'Compare readiness and cycles before and after proposed task changes. Preview treats changed active tasks as requeued without changing their grants.',
+    description: 'Compare readiness and cycles before and after task changes. Previews leave actual grants intact.',
     parameters: {
       changes: { type: 'array', required: true, description: 'Replace supplied fields. Omit unchanged fields.', items: {
         type: 'object', additionalProperties: false, properties: {
           task_id: { type: 'string', required: true }, expected_revision: COUNT,
           reads: READS, writes: DECLARATIONS, description: { type: 'string' },
+          keep_running: { type: 'boolean', description: 'Preview an in-progress owner narrowing access and continuing. Omit to simulate yielding. Incompatible with apply=true.' },
         },
       } },
       apply: { type: 'boolean', description: 'Defaults to preview. Only the Lead may apply changes to pending tasks.' },
@@ -233,8 +238,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     isConcurrencySafe: args => !args.apply,
     async execute({ changes, apply }, exec) {
       return ctx.agentTeams.planGraph(callingAgent(exec.agent, 'team_graph_plan'), {
-        changes: changes.map(({ task_id, expected_revision, ...fields }) => ({
+        changes: changes.map(({ task_id, expected_revision, keep_running, ...fields }) => ({
           taskId: brandString<TeamTaskId>(task_id), expectedRevision: expected_revision, ...fields,
+          ...(keep_running !== undefined && { keepRunning: keep_running }),
         })),
         ...(apply !== undefined && { apply }),
       }, exec.signal)

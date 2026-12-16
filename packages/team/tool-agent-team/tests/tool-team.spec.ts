@@ -26,7 +26,7 @@ import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import { mountWorkingDirectoryFixture } from '../../../subagent/subagent/tests/working-directory-fixture.ts'
 import { bindSubagentActivation } from '../../../subagent/subagent/tests/manager-internals.ts'
-import TeamService, { type TeamId, type TeamResourceView, type TeamGraphView } from '../../agent-team/src/index.ts'
+import TeamService, { type TeamId, type TeamResourceId, type TeamResourceView, type TeamGraphView } from '../../agent-team/src/index.ts'
 import * as toolTeam from '../src/index.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
@@ -279,6 +279,8 @@ describe('dsh-tool-team', () => {
     expect(leadPrompt).toContain('even at the delegation depth limit')
     expect(leadPrompt).toContain('call team_schedule_wait alone')
     expect(leadPrompt).toContain('team_graph_plan')
+    expect(leadPrompt).toContain('Resource hold review')
+    expect(leadPrompt).toContain('Publish stable outputs before releasing writes')
     expect(renderContextSnapshot(leadAssembly)).toContain(leadIdentity(lead))
     expect((await ctx.systemPrompt.assemble()).contexts.some(context => context.name === 'team:identity')).toBe(false)
     expect(leadAssembly.tools.map(schema => schema.name)).not.toContain('spawn_teammate')
@@ -482,6 +484,55 @@ describe('dsh-tool-team', () => {
     const stale = await execute(ctx, lead, 'team_graph_plan', { changes, apply: true })
     expect(stale.error?.info).toEqual({ name: 'TeamError', code: 'TEAM_TASK_STALE_REVISION' })
     expect(ctx.agentTeams.getTask(lead, reader.id)).toMatchObject({ reads, revision: 2, ready: true })
+  })
+
+  it('reports an optional hold without adding placeholder timing to other graph nodes', async () => {
+    const { ctx, lead } = await setup([])
+    const file = { kind: 'path', type: 'file', path: 'library.js' } as const
+    const writer = await ctx.agentTeams.createTask(lead, { subject: 'Build', description: 'Build library', writes: [file] })
+    await ctx.agentTeams.updateTask(lead, { action: 'claim', taskId: writer.id, expectedRevision: 1 })
+    await ctx.agentTeams.createTask(lead, { subject: 'Check', description: 'Check exports', reads: [file] })
+    const view = ctx.agentTeams.graph(lead, { taskId: writer.id })
+    const hold = {
+      resource: brandString<TeamResourceId>('path:library.js'), heldMs: 700, oldestWaitMs: 350,
+      waiterMs: 350, waiting: 1, reviewed: true,
+    }
+    const reviewed = { ...view, tasks: view.tasks.map(node => node.id === writer.id ? { ...node, hold } : node) }
+    vi.spyOn(ctx.agentTeams, 'graph').mockReturnValueOnce(reviewed)
+    const args = { task_id: writer.id }
+    expect(JSON.parse(text(await execute(ctx, lead, 'team_graph', args)))).toEqual(reviewed)
+    const ordinary = await execute(ctx, lead, 'team_graph', args)
+    expect(JSON.parse(text(ordinary))).toEqual(view)
+    expect(text(ordinary)).not.toContain('"hold":')
+  })
+
+  it('previews a narrower active grant separately from yielding without taking it away from the owner', async () => {
+    const { ctx, lead } = await setup(['hang'])
+    const activation = await spawn(ctx, lead, 'worker', 'wait')
+    const worker = await waitRunning(ctx, activation.childId)
+    const file = { kind: 'path', type: 'file', path: 'library.js' } as const
+    const tests = { ...file, path: 'library.test.js' }
+    const work = await ctx.agentTeams.createTask(worker, { subject: 'Build', description: 'Build and test', writes: [file, tests] })
+    const active = await ctx.agentTeams.updateTask(worker, { action: 'claim', taskId: work.id, expectedRevision: 1 })
+    const reader = await ctx.agentTeams.createTask(lead, { subject: 'Check', description: 'Check exports', reads: [file] })
+    const change = { task_id: work.id, expected_revision: active.revision, writes: [tests] }
+    const plan = (fields: object, apply = false) => execute(ctx, lead, 'team_graph_plan', { changes: [fields], apply })
+    const continuing = { ...change, keep_running: true }
+    expect(JSON.parse(text(await plan(continuing)))).toMatchObject({
+      applied: false, before: { running: 1, ready: 0 }, after: { running: 1, ready: 1 }, gainedReady: [reader.id],
+    })
+    expect(JSON.parse(text(await plan(change)))).toMatchObject({ applied: false, after: { running: 0, ready: 2 } })
+    const blocked = { name: 'TeamError', code: 'TEAM_TASK_BLOCKED' }
+    expect((await plan(continuing, true)).error?.info).toEqual(blocked)
+    expect((await plan({ ...continuing, task_id: reader.id, expected_revision: reader.revision })).error?.info).toEqual(blocked)
+    expect((await plan({ ...change, keep_running: 'yes' })).error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
+    expect(ctx.agentTeams.getTask(lead, work.id)).toEqual(active)
+    expect(ctx.agentTeams.getTask(lead, reader.id).ready).toBe(false)
+    const released = await execute(ctx, worker, 'team_task_update', { ...change, action: 'edit', output: 'Library ready' })
+    expect(JSON.parse(text(released))).toMatchObject({ status: 'in_progress', writes: [tests] })
+    expect(ctx.agentTeams.getTask(lead, reader.id).ready).toBe(true)
+    await activation.dispose()
+    await waitNoAgent(ctx, activation.childId)
   })
 
   it('lets a worker preview a new producer dependency and yield its assignment for redispatch', async () => {

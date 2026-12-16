@@ -2736,7 +2736,7 @@ The kind-agnostic background-job controller: background bash commands and PTY se
 
 ### `team_graph`
 
-Inspect board totals and a page of tasks and ordering edges. Edges point from prerequisite to dependent. Tasks sharing a cycle label must be replanned.
+Inspect tasks and edges from prerequisite to dependent. Shared cycle labels flag deadlocks. Each hold highlights one resource. waiterMs sums current wait durations. reviewed means the Lead was notified.
 
 ```json
 {
@@ -2790,7 +2790,7 @@ Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-age
 
 ### `team_graph_plan`
 
-Compare readiness and cycles before and after proposed task changes. Preview treats changed active tasks as requeued without changing their grants.
+Compare readiness and cycles before and after task changes. Previews leave actual grants intact.
 
 ```json
 {
@@ -2878,6 +2878,10 @@ Compare readiness and cycles before and after proposed task changes. Preview tre
           },
           "description": {
             "type": "string"
+          },
+          "keep_running": {
+            "type": "boolean",
+            "description": "Preview an in-progress owner narrowing access and continuing. Omit to simulate yielding. Incompatible with apply=true."
           }
         },
         "required": [

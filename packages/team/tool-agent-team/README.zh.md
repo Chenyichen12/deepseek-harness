@@ -60,7 +60,9 @@ kind: "package-reference"
 
 使用 `team_task_update` 的 `edit` 操作替换列表，省略列表保留原值，传入 `[]` 清空。等修改成功后再访问新资源。如果必须等待尚未执行的生产任务，安全停工后使用 `yield`，提供修改后的列表和 `output` 交接说明，释放当前占用并重新排队。
 
-使用 `team_graph` 按任务或重叠资源追踪前置任务。例如，要把两个写入同一目录的任务拆到不同文件，在 `team_graph_plan.changes` 中传入两个任务各自的 ID、预期版本号和完整的新写入列表。比较 `gainedReady`、`lostReady` 和 `cyclicTasks`。预演时假定调整中的执行任务会重新排队。只有 Lead 可以使用 `apply: true` 提交修改，且只可修改待执行任务。
+收到 `Resource hold review` 提醒时，Lead 可用 `team_graph` 查看谁在占用资源、哪些任务能解除阻塞以及可解除阻塞的任务数（`unlocks`）。任务可选的 `hold` 字段标出优先级最高的一项资源。`heldMs` 表示占用时长，`waiting` 统计当前不同的等待任务数，`oldestWaitMs` 表示最长的持续等待时长，`waiterMs` 表示这些任务的等待时长总和。`reviewed` 表示已提醒 Lead。
+
+使用 `team_graph_plan` 比较 `gainedReady`、`lostReady` 和 `cyclicTasks`。预演默认模拟执行中的任务让出资源并重新排队。在 `changes` 中为执行中的任务设置 `keep_running: true`，可模拟持有者释放部分资源后继续工作。例如，持有者发布稳定模块后可继续编写测试，其他任务可以同时使用该模块。请持有者先停止访问要释放的资源，再用 `edit` 缩小声明范围。只有 Lead 可以提交 `apply: true`，且只可修改待执行任务，不能传入 `keep_running`。
 
 ### 成功与失败的表现
 
@@ -129,11 +131,11 @@ kind: "package-reference"
 ```markdown
 Agent Teams is available in this session.
 
-Anyone can create tasks at any time. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers run together. Pending producers run before consumers and overlapping writers take turns. The graph infers order. Reserve blocked_by for other prerequisites.
+Anyone may create tasks. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers share access. The graph orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
 
-The Lead sets a short plan and publishes independent tasks across milestones together. Start once with team_schedule_start, goal and plan. The scheduler fills slots. While work runs, call team_schedule_wait alone. Do not poll workers or the board. At a milestone or exception, advance the plan and publish more independent work. For a bottleneck, use team_graph to find what unlocks others and team_graph_plan to compare options. Consider narrower scopes, one integration owner or necessary serialization. Keep unrelated work running. Verify outputs before team_schedule_finish.
+The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. While work runs, call team_schedule_wait alone. Do not poll workers or the board. Advance the plan at milestones and exceptions. On Resource hold review, inspect the holder, actual waits and unlocks in team_graph. Preview alternatives with team_graph_plan. Adjust pending work or ask the owner to narrow access safely. Never revoke a worker's active access. Split remaining work only where independent. A single integration owner or continued serialization may fit better. Verify outputs before team_schedule_finish.
 
-Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Before changing access, use team_task_update with edit. Replace changed lists, omit unchanged ones and use [] to clear. Wait for success. Negotiate conflicts with holders via send_message, then escalate if unresolved. For a cycle or a pending producer, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.
+Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. After last use, edit to release finished scopes. Publish stable outputs before releasing writes so others can safely consume them. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.
 ```
 
 #### Token 影响

@@ -699,7 +699,7 @@
     },
     {
       "name": "team_graph",
-      "description": "Inspect board totals and a page of tasks and ordering edges. Edges point from prerequisite to dependent. Tasks sharing a cycle label must be replanned.",
+      "description": "Inspect tasks and edges from prerequisite to dependent. Shared cycle labels flag deadlocks. Each hold highlights one resource. waiterMs sums current wait durations. reviewed means the Lead was notified.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -748,7 +748,7 @@
     },
     {
       "name": "team_graph_plan",
-      "description": "Compare readiness and cycles before and after proposed task changes. Preview treats changed active tasks as requeued without changing their grants.",
+      "description": "Compare readiness and cycles before and after task changes. Previews leave actual grants intact.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -834,6 +834,10 @@
                 },
                 "description": {
                   "type": "string"
+                },
+                "keep_running": {
+                  "type": "boolean",
+                  "description": "Preview an in-progress owner narrowing access and continuing. Omit to simulate yielding. Incompatible with apply=true."
                 }
               },
               "required": [

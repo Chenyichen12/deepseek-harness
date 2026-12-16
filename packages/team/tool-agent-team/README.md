@@ -60,7 +60,9 @@ Pass `reads` and `writes` on creation. Each item looks like `{"kind":"path","typ
 
 Use `team_task_update` with `edit` to replace a list, omit it to preserve it or pass `[]` to clear it. Wait for success before accessing new resources. If work must wait for a pending producer, stop safely and use `yield` with the revised lists and handoff in `output`. This releases the assignment for redispatch.
 
-Use `team_graph` to trace prerequisites by task or overlapping resource. For example, to split two directory writes into separate file writes, pass the two task ids, expected revisions and replacement write lists in `team_graph_plan.changes`. Compare `gainedReady`, `lostReady` and `cyclicTasks`. Preview treats changed active tasks as requeued. Only the Lead can commit changes with `apply: true`, and only for pending tasks.
+On a `Resource hold review` notice, the Lead uses `team_graph` to check who holds the resource and how many tasks they could unblock (`unlocks`). A task’s optional `hold` highlights its highest-priority resource. `heldMs` measures occupancy. `waiting` counts distinct current waiters, `oldestWaitMs` gives the longest continuous wait and `waiterMs` sums their waits. `reviewed` indicates that the Lead received a notice.
+
+Compare `gainedReady`, `lostReady` and `cyclicTasks` with `team_graph_plan`. By default, preview simulates an active task yielding. Set `keep_running: true` on an in-progress task in `changes` to simulate its owner releasing part of a grant and continuing. For example, after publishing a stable module, the owner could keep writing tests while others consume the module. Ask the owner to stop accessing the released resource before narrowing its declaration with `edit`. Only the Lead can submit `apply: true`, and only for pending tasks without `keep_running`.
 
 ### What success and failure look like
 
@@ -129,11 +131,11 @@ Every Team member's system prompt carries one `team:policy` section; the Lead an
 ```markdown
 Agent Teams is available in this session.
 
-Anyone can create tasks at any time. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers run together. Pending producers run before consumers and overlapping writers take turns. The graph infers order. Reserve blocked_by for other prerequisites.
+Anyone may create tasks. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers share access. The graph orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
 
-The Lead sets a short plan and publishes independent tasks across milestones together. Start once with team_schedule_start, goal and plan. The scheduler fills slots. While work runs, call team_schedule_wait alone. Do not poll workers or the board. At a milestone or exception, advance the plan and publish more independent work. For a bottleneck, use team_graph to find what unlocks others and team_graph_plan to compare options. Consider narrower scopes, one integration owner or necessary serialization. Keep unrelated work running. Verify outputs before team_schedule_finish.
+The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. While work runs, call team_schedule_wait alone. Do not poll workers or the board. Advance the plan at milestones and exceptions. On Resource hold review, inspect the holder, actual waits and unlocks in team_graph. Preview alternatives with team_graph_plan. Adjust pending work or ask the owner to narrow access safely. Never revoke a worker's active access. Split remaining work only where independent. A single integration owner or continued serialization may fit better. Verify outputs before team_schedule_finish.
 
-Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Before changing access, use team_task_update with edit. Replace changed lists, omit unchanged ones and use [] to clear. Wait for success. Negotiate conflicts with holders via send_message, then escalate if unresolved. For a cycle or a pending producer, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.
+Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. After last use, edit to release finished scopes. Publish stable outputs before releasing writes so others can safely consume them. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.
 ```
 
 #### Token effect

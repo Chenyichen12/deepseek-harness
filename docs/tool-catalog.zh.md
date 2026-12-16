@@ -2742,7 +2742,7 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
 
 ### `team_graph`
 
-分页查看任务与执行顺序，以及整个任务板的统计信息。边从先执行的任务指向依赖它的任务。环标识相同的任务需要重新规划。
+查看任务和从前置任务指向依赖任务的边。环标识相同的任务存在循环等待。`hold` 标出一项资源。`waiterMs` 是当前等待者的等待时长总和。`reviewed` 表示已通知 Lead。
 
 ```json
 {
@@ -2796,7 +2796,7 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
 
 ### `team_graph_plan`
 
-比较调整任务前后的就绪情况和环。预演时假定调整中的执行任务会重新排队，实际占用的资源保持不变。
+比较调整任务前后的就绪情况和环。预演不改变实际的资源占用。
 
 ```json
 {
@@ -2884,6 +2884,10 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
           },
           "description": {
             "type": "string"
+          },
+          "keep_running": {
+            "type": "boolean",
+            "description": "Preview an in-progress owner narrowing access and continuing. Omit to simulate yielding. Incompatible with apply=true."
           }
         },
         "required": [
