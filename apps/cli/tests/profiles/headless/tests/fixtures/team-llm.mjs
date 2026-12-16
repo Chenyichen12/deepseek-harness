@@ -2,7 +2,7 @@
 
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import { RepositoryScript } from './team-graph-script.mjs'
+import { HoldReviewScript, RepositoryScript } from './team-graph-script.mjs'
 
 let nextCall = 0
 
@@ -191,6 +191,11 @@ function lead(messages) {
 }
 
 class TeamFixtureAdapter extends LlmAdapter {
+  constructor(holdScenario) {
+    super()
+    if (holdScenario) this.repository = new HoldReviewScript(holdScenario)
+  }
+
   async * stream(options) {
     const tools = options.tools.map(tool => tool.name)
     const initial = options.messages.find(message => message.role === 'user'
@@ -229,7 +234,7 @@ export const name = 'team-fixture-llm'
 export const inject = ['llm', 'tools', 'agentTeams']
 
 /** Register the keyless adapter on the shipped default provider route. */
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
   ctx.on('agent/created', async ({ agent }) => {
     if (agent.session.header.parentSession === undefined) await ctx.agentTeams.setEnabled(agent, true)
   })
@@ -251,5 +256,5 @@ export function apply(ctx) {
     }
     return result
   })
-  ctx.llm.registerAdapter(['deepseek-official'], new TeamFixtureAdapter())
+  ctx.llm.registerAdapter(['deepseek-official'], new TeamFixtureAdapter(config.holdScenario))
 }

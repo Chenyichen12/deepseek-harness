@@ -15,7 +15,7 @@ function records(content: string): Record<string, unknown>[] {
   return content.split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
 }
 
-async function runTeam(cwd: string, prompt: string) {
+async function runTeam(cwd: string, prompt: string, hold?: { budgetMs: number; workMs: number; proactive: boolean }) {
   const home = join(cwd, '.dsh')
   const sessions = join(home, 'sessions')
   const profileDir = join(home, 'profiles', 'headless')
@@ -36,6 +36,12 @@ async function runTeam(cwd: string, prompt: string) {
   await writeFile(join(profileDir, 'cordis.patch.yml'), [
     '- id: llm-deepseek',
     '  disabled: true',
+    ...(hold === undefined ? [] : [
+      '- id: agent-team',
+      '  config:',
+      '    resourceReviewMinMs: 50',
+      `    resourceReviewBudgetMs: ${hold.budgetMs}`,
+    ]),
     '- id: session-persistence-jsonl',
     '  config:',
     `    root: ${JSON.stringify(sessions)}`,
@@ -43,6 +49,13 @@ async function runTeam(cwd: string, prompt: string) {
     '- insert:',
     '    - id: team-fixture-llm',
     `      name: ${JSON.stringify(fixturePlugin)}`,
+    ...(hold === undefined ? [] : [
+      '      config:',
+      '        holdScenario:',
+      `          expectReview: ${hold.budgetMs > 0 && !hold.proactive}`,
+      `          proactive: ${hold.proactive}`,
+      `          workMs: ${hold.workMs}`,
+    ]),
     '',
   ].join('\n'))
   const launch = resolveExampleLaunch({
@@ -51,12 +64,16 @@ async function runTeam(cwd: string, prompt: string) {
     sourceImport: 'tsx/esm',
     tsconfigPath,
     env: {
+      ...Object.fromEntries(['PATH', 'SystemRoot', 'PATHEXT', 'ComSpec', 'TMP', 'TEMP', 'TMPDIR'].map(key => [key, process.env[key]])),
+      HOME: cwd,
+      USERPROFILE: cwd,
+      APPDATA: home,
+      LOCALAPPDATA: home,
       DSH_HOME: home,
       DSH_AGENTS_HOME: join(cwd, '.agents'),
       DSH_TELEMETRY_DISABLED: '1',
       DEEPSEEK_API_KEY: '',
       NODE_OPTIONS: [
-        process.env.NODE_OPTIONS,
         '--disable-warning=ExperimentalWarning',
         '--disable-warning=MODULE_TYPELESS_PACKAGE_JSON',
       ].filter(Boolean).join(' '),
@@ -64,6 +81,7 @@ async function runTeam(cwd: string, prompt: string) {
   })
   const result = await execa(launch.command, launch.args, {
     cwd,
+    extendEnv: false,
     env: launch.env,
     input: '',
     timeout: 90_000,
@@ -84,7 +102,102 @@ async function runTeam(cwd: string, prompt: string) {
   return { stdout: result.stdout, parsed }
 }
 
+/** All offsets use the first task's publication in the Lead log. Revisions keep the same execution interval. */
+function holdMetrics(log: Record<string, unknown>[]) {
+  const events = log.filter(e => e.type === 'team/task').map(e => ({
+    time: Number(e.time), task: (e.data as { task: TeamTaskSnapshot }).task,
+  }))
+  const start = events[0]!.time
+  const tasks = ['task-1', 'task-2', 'task-3'].map((id) => {
+    const when = (status: TeamTaskSnapshot['status']) => {
+      const event = events.find(e => e.task.id === id && e.task.status === status)
+      if (!event) throw new Error(`Missing ${status} transition for ${id}`)
+      return event.time - start
+    }
+    return { id, publishedMs: when('pending'), dispatchedMs: when('dispatching'),
+      startedMs: when('in_progress'), completedMs: when('completed') }
+  })
+  const active = new Set<string>()
+  let peak = 0
+  for (const { task } of events) {
+    if (task.status === 'in_progress') active.add(task.id)
+    if (task.status === 'completed') active.delete(task.id)
+    peak = Math.max(peak, active.size)
+  }
+  const elapsedMs = Math.max(...tasks.map(task => task.completedMs))
+  const activeMs = tasks.reduce((sum, task) => sum + task.completedMs - task.startedMs, 0)
+  const queueMs = tasks.slice(1).reduce((sum, task) => sum + task.dispatchedMs - task.publishedMs, 0)
+  const overlapMs = Math.max(0, Math.min(...tasks.map(t => t.completedMs)) - Math.max(...tasks.map(t => t.startedMs)))
+  const releaseIndex = events.findIndex(e => e.task.id === 'task-1' && (e.task.status === 'completed' ||
+    e.task.status === 'in_progress' && !e.task.writes?.some(resource => resource.path === 'shared.js')))
+  if (releaseIndex < 0) throw new Error('Missing release of shared.js')
+  // Compare log order even when timestamps on adjacent grants have the same millisecond.
+  const beforeRelease = events.slice(0, releaseIndex).filter(e => e.task.id !== 'task-1')
+  const blockedReaders = beforeRelease.filter(e => e.task.status === 'pending').length
+  const conflictingGrants = beforeRelease.filter(e => e.task.status === 'dispatching').length
+  const releaseMs = events[releaseIndex]!.time - start
+  const blockedMs = tasks.slice(1).reduce((sum, task) => sum + Math.max(0, releaseMs - task.publishedMs), 0)
+  const deniedChanges = log.filter(event => event.type === 'team/resource-wait').length
+  return { tasks, elapsedMs, peak, activeMs, meanActive: elapsedMs > 0 ? activeMs / elapsedMs : null,
+    releaseMs, queueMs, blockedMs, overlapMs, blockedReaders, conflictingGrants, deniedChanges }
+}
+
 describe('dsh run with Agent Teams enabled', () => {
+  // Scale both production thresholds down by 1200 for a short, offline run.
+  it.each(['baseline', 'review', 'proactive'])('reviews a long resource hold with %s handoff', async (strategy) => {
+    const proactive = strategy === 'proactive'
+    const review = strategy === 'review'
+    const budgetMs = strategy === 'baseline' ? 0 : 150
+    const cwd = await mkdtemp(join(tmpdir(), 'dsh-team-hold-'))
+    try {
+      await mkdir(join(cwd, 'src'))
+      await mkdir(join(cwd, 'inputs'))
+      await writeFile(join(cwd, 'seed.js'), 'export const seed = 7\n')
+      for (let i = 0; i < 4; i++) {
+        await writeFile(join(cwd, 'inputs', `part-${i}.js`), `export const part = ${i + 1}\n`)
+      }
+      const workMs = 300
+      const { stdout, parsed } = await runTeam(cwd, 'Build the shared and independent outputs', { budgetMs, workMs, proactive })
+      expect(stdout).toContain('TEAM_HOLD_OK')
+      expect(await readFile(join(cwd, 'shared.js'), 'utf8')).toBe('export const shared = 7\n')
+      expect(await readFile(join(cwd, 'tail.js'), 'utf8')).toBe('export const sum = 10\n')
+      expect(await readFile(join(cwd, 'src/left.js'), 'utf8')).toBe('export const left = 14\n')
+      expect(await readFile(join(cwd, 'src/right.js'), 'utf8')).toBe('export const right = 8\n')
+
+      const root = parsed.find(log => log[0]?.parentSession === undefined)!
+      const notices = root.filter(e => e.type === 'user/message' &&
+        (e.data as { source: { kind: string } }).source.kind === 'team-notice' && JSON.stringify(e.data).includes('Resource hold review'))
+      expect(notices).toHaveLength(review ? 1 : 0)
+      if (review) expect(JSON.stringify(notices[0]?.data)).toContain('path:shared.js')
+      const calls = root.filter(e => e.type === 'tool/call').map(e => (e.data as { name: string }).name)
+      expect(calls).toEqual([
+        'team_task_create', 'team_schedule_start', 'team_schedule_wait',
+        ...(review ? ['team_graph', 'team_graph_plan', 'send_message', 'team_schedule_wait'] : []),
+        'team_schedule_finish',
+      ])
+      const tasks = root.filter(e => e.type === 'team/task').map(e => (e.data as { task: TeamTaskSnapshot }).task)
+      const ownerEnd = tasks.findIndex(task => task.id === 'task-1' && task.status === 'completed')
+      expect(ownerEnd).toBeGreaterThan(0)
+      const during = tasks.slice(0, ownerEnd)
+      const grants = during.filter(task => task.id === 'task-1' && task.status === 'in_progress')
+      expect(grants.map(task => task.writes?.map(r => r.path))).toEqual(
+        review || proactive ? [['shared.js', 'tail.js'], ['tail.js']] : [['shared.js', 'tail.js']])
+      const readers = during.filter(task => task.id !== 'task-1')
+      expect(readers.filter(task => task.status === 'pending')).toHaveLength(2)
+      expect(readers.filter(task => task.status === 'dispatching')).toHaveLength(review || proactive ? 2 : 0)
+      const metrics = holdMetrics(root)
+      expect(metrics.blockedReaders).toBe(proactive ? 0 : 2)
+      expect(metrics.conflictingGrants).toBe(0)
+      expect(metrics.deniedChanges).toBe(0)
+      if (proactive) expect(metrics.blockedMs).toBe(0)
+      if (process.env.DSH_TEAM_HOLD_METRICS === '1') {
+        console.log('TEAM_HOLD_METRICS ' + JSON.stringify({ strategy, budgetMs, workMs, ...metrics }))
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true, maxRetries: 3 })
+    }
+  })
+
   it('splits a shared directory, retries a denied output and dispatches consumers from resource declarations', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'dsh-agent-team-repository-'))
     try {

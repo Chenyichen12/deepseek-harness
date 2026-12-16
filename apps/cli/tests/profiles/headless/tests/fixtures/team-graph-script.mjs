@@ -1,5 +1,6 @@
 /** Scripted model turns over the profile's real Team, scheduling and filesystem tools. */
 import assert from 'node:assert/strict'
+import { setTimeout as compute } from 'node:timers/promises'
 
 const file = path => ({ kind: 'path', type: 'file', path })
 const left = file('src/left.js')
@@ -41,12 +42,53 @@ function* lead() {
   return 'TEAM_GRAPH_OK'
 }
 
-/** Each Agent advances its own script, including when an idle Agent gets a new assignment. */
-export class RepositoryScript {
+/** Each assignment has a private turn history, including when an idle Agent is reused. */
+class TeamScript {
   scripts = new Map()
-  rightWritten = Promise.withResolvers()
-  requestedRelease = Promise.withResolvers()
-  released = Promise.withResolvers()
+  gates = new Set()
+
+  gate() {
+    const gate = Promise.withResolvers()
+    this.gates.add(gate)
+    return gate
+  }
+
+  async step({ messages, sessionId, signal }, result) {
+    const release = () => { for (const gate of this.gates) gate.resolve() }
+    signal?.addEventListener('abort', release, { once: true })
+    try {
+      signal?.throwIfAborted()
+      let turn = this.scripts.get(sessionId)
+      if (!turn) {
+        const assignment = messages.findLast(message => message.source?.kind === 'agent-message')
+        const id = assignment?.content.map(block => block.text).join('').match(/task-\d+/u)?.[0]
+        const history = { messages }
+        turn = { history, script: id ? this.worker(id, history) : this.lead(history) }
+        this.scripts.set(sessionId, turn)
+      } else if (messages.findLast(message => message.role === 'tool')?.isError && !result.includes('conflicts')) {
+        throw new Error(result)
+      }
+      turn.history.messages = messages
+      turn.history.signal = signal
+      const step = await turn.script.next(result)
+      signal?.throwIfAborted()
+      if (step.done) this.scripts.delete(sessionId)
+      return step
+    } catch (error) {
+      release()
+      throw error
+    } finally {
+      signal?.removeEventListener('abort', release)
+    }
+  }
+}
+
+/** A pair of producers renegotiates overlapping writes while a consumer waits. */
+export class RepositoryScript extends TeamScript {
+  lead = lead
+  rightWritten = this.gate()
+  requestedRelease = this.gate()
+  released = this.gate()
 
   async * worker(task_id) {
     let { revision } = JSON.parse(yield call('team_task_get', { task_id }))
@@ -95,34 +137,102 @@ export class RepositoryScript {
     yield complete()
     return 'Done'
   }
+}
 
-  /** Select the next tool from the calling session's own history. */
-  async step({ messages, sessionId, signal }, result) {
-    const release = () => {
-      this.rightWritten.resolve()
-      this.requestedRelease.resolve()
-      this.released.resolve()
+const shared = file('shared.js')
+const tail = file('tail.js')
+const parts = Array.from({ length: 4 }, (_, i) => file('inputs/part-' + i + '.js'))
+const releaseRequest = 'Release shared.js if ready. Keep tail.js until finished.'
+
+function received(history, source, text) {
+  return history.messages.some(message => message.source?.kind === source &&
+    message.content.some(block => block.type === 'text' && block.text.includes(text)))
+}
+
+async function until(gate, label) {
+  let timer
+  try {
+    await Promise.race([gate.promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Timed out waiting for ' + label)), 10_000)
+    })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** The same owner publishes two consumers in each variant of the shared file handoff. */
+export class HoldReviewScript extends TeamScript {
+  published = this.gate()
+  advice = this.gate()
+
+  constructor({ expectReview, workMs, proactive }) {
+    super()
+    this.expectReview = expectReview
+    this.proactive = proactive
+    this.workMs = workMs
+  }
+
+  async * lead(history) {
+    yield create('Publish shared data and aggregate the parts', [file('seed.js'), ...parts], [shared, tail])
+    yield call('team_schedule_start', { goal: 'Complete the shared and independent outputs' })
+    let decision = JSON.parse(yield call('team_schedule_wait'))
+    if (decision.status === 'running') {
+      assert.ok(decision.inputPending)
+      assert.ok(received(history, 'team-notice', 'Resource hold review'))
+      await until(this.published, 'both consumers')
+      const graph = JSON.parse(yield call('team_graph', { resource: shared }))
+      const owner = graph.tasks.find(task => task.access === 'write')
+      assert.equal(owner.hold.resource, 'path:shared.js')
+      assert.equal(owner.hold.waiting, 2)
+      assert.ok(owner.hold.reviewed)
+      const preview = JSON.parse(yield call('team_graph_plan', { changes: [{
+        task_id: owner.id, expected_revision: owner.revision, keep_running: true, writes: [tail],
+      }] }))
+      assert.equal(preview.applied, false)
+      assert.equal(preview.after.running, 1)
+      assert.deepEqual(preview.gainedReady.sort(), ['task-2', 'task-3'])
+      yield call('send_message', { agent: owner.owner, message: releaseRequest })
+      this.advice.resolve()
+      decision = JSON.parse(yield call('team_schedule_wait'))
     }
-    signal?.addEventListener('abort', release, { once: true })
-    try {
-      let script = this.scripts.get(sessionId)
-      if (!script) {
-        const assignment = messages.findLast(message => message.source?.kind === 'agent-message')
-        const id = assignment?.content.map(block => block.text).join('').match(/task-\d+/u)?.[0]
-        script = id ? this.worker(id) : lead()
-        this.scripts.set(sessionId, script)
-      } else if (messages.findLast(message => message.role === 'tool')?.isError && !result.includes('conflicts')) {
-        throw new Error(result)
+    assert.equal(decision.status, 'review')
+    yield call('team_schedule_finish', { revision: decision.revision })
+    return 'TEAM_HOLD_OK'
+  }
+
+  async * worker(task_id, history) {
+    let { revision } = JSON.parse(yield call('team_task_get', { task_id }))
+    if (task_id === 'task-1') {
+      const publish = () => call('team_task_update', {
+        action: 'edit', task_id, expected_revision: revision, writes: [tail], output: 'Published shared.js',
+      })
+      const seed = number(yield read(file('seed.js')))
+      yield write(shared, 'export const shared = ' + seed + '\n')
+      if (this.proactive) revision = JSON.parse(yield publish()).revision
+      yield create('Double the value', [shared], [left], task_id)
+      yield create('Increment the value', [shared], [right], task_id)
+      this.published.resolve()
+      let sum = number(yield read(parts[0]))
+      // The producer has two equal units of work in every variant.
+      await compute(this.workMs / 2, undefined, { signal: history.signal })
+      if (this.expectReview) await until(this.advice, 'the Lead release request')
+      sum += number(yield read(parts[1]))
+      if (received(history, 'agent-message', releaseRequest)) {
+        revision = JSON.parse(yield publish()).revision
       }
-      const step = await script.next(result)
-      signal?.throwIfAborted()
-      if (step.done) this.scripts.delete(sessionId)
-      return step
-    } catch (error) {
-      release()
-      throw error
-    } finally {
-      signal?.removeEventListener('abort', release)
+      await compute(this.workMs / 2, undefined, { signal: history.signal })
+      for (const part of parts.slice(2)) sum += number(yield read(part))
+      yield write(tail, 'export const sum = ' + sum + '\n')
+    } else {
+      const value = number(yield read(shared))
+      await compute(this.workMs, undefined, { signal: history.signal })
+      if (task_id === 'task-2') yield write(left, 'export const left = ' + (value * 2) + '\n')
+      else {
+        assert.equal(task_id, 'task-3')
+        yield write(right, 'export const right = ' + (value + 1) + '\n')
+      }
     }
+    yield call('team_task_update', { task_id, expected_revision: revision, action: 'complete' })
+    return 'Done'
   }
 }
