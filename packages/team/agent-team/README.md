@@ -76,7 +76,7 @@ A member claims a task to start work, completes it, releases it, or reopens it. 
 
 Workspace-relative files and directories support shared reads and exclusive writes. A directory covers descendants. Claims, assignments and changes check the whole declaration in one root transaction. A conflicting edit retains the old grant and revision. Use `send_message` to coordinate with holders before retrying. The board cannot intercept filesystem access.
 
-The Lead can supply an ordered list of unique milestone descriptions in `plan` on start or resume. Tasks can name a milestone with `phase`. Split tasks inherit their source phase by default. Only explicit task dependencies and resource conflicts constrain ordering.
+The Lead can supply an ordered list of unique milestone descriptions in `plan` on start or resume. A task's `phase` matches the full entry or the unique name before a colon. Split tasks inherit their source phase by default. Only explicit task dependencies and resource conflicts constrain ordering.
 
 Use `team_schedule_wait` to wait for a milestone, decision or user input. Workers store results in `output`. Adding unfinished prerequisites with `set_dependencies` returns the task to the queue, so stop work and save a handoff first. After a denied access change, contact holders. If negotiation fails, use `escalate` with a description of the unresolved wait.
 

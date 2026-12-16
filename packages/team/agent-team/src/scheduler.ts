@@ -6,6 +6,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { milestoneFor } from './client.ts'
 import { TeamError } from './error.ts'
 import type { TeamJournal } from './journal.ts'
 import { ResourceIndex, holds } from './resources.ts'
@@ -216,7 +217,7 @@ export class TeamScheduler {
     const { hotspots } = this.status()
     const failed = state.tasks.filter(t => t.status === 'failed').map(t => t.id)
     const completed = (state.schedule?.plan ?? []).filter((phase) => {
-      const tasks = state.tasks.filter(t => t.phase === phase && t.status !== 'deleted')
+      const tasks = state.tasks.filter(t => t.status !== 'deleted' && milestoneFor(state.schedule?.plan, t.phase) === phase)
       return tasks.length && tasks.every(t => t.status === 'completed')
     })
     const current = new Set<string>()

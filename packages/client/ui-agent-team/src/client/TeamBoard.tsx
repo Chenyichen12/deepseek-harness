@@ -1,6 +1,6 @@
 /** Shared tasks activity projection and keyed Session panel slot views. */
 import { useCallback, useRef, useState, type ReactNode } from 'react'
-import type { TeamProjection, TeamTaskView } from '@deepseek-ai/dsh-agent-team/client'
+import { milestoneFor, type TeamProjection, type TeamTaskView } from '@deepseek-ai/dsh-agent-team/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
@@ -137,7 +137,7 @@ function Overview({ team, t }: { team: TeamProjection; t: Translator }) {
   const occupied = rows.filter(row => row.readers.length || row.writers.length).length
   const ids = rows.find(row => row.id === filter)
   const matches = (task: VisibleTask) => !filter || filter === task.status || (filter === 'conflicts' && task.conflicts?.length)
-    || (task.phase && filter === 'phase:' + task.phase)
+    || (task.phase && filter === 'phase:' + milestoneFor(schedule?.plan, task.phase))
     || filter === 'owner:' + task.ownerName || filter === 'creator:' + task.creatorName
     || (ids && [...ids.readers, ...ids.writers, ...ids.waitingReaders, ...ids.waitingWriters].includes(task.id))
   const jumpToResource = useCallback((path: string) => {
@@ -163,7 +163,7 @@ function Overview({ team, t }: { team: TeamProjection; t: Translator }) {
       <summary>{t('plan')}</summary>
       <ol className={css.milestones}>
         {schedule.plan.map((phase) => {
-          const group = tasks.filter(task => task.phase === phase)
+          const group = tasks.filter(task => milestoneFor(schedule?.plan, task.phase) === phase)
           const done = group.filter(task => task.status === 'completed').length
           return <li key={phase}>
             <button className={css.link} disabled={!group.length} onClick={() => {
