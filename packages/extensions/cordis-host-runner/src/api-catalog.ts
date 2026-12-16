@@ -13321,15 +13321,19 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'TeamGraphChange',
-    declaration: 'export interface TeamGraphChange {\n    taskId: TeamTaskId;\n    expectedRevision: number;\n    reads?: readonly TeamResourceRead[];\n    writes?: readonly TeamResource[];\n    description?: string;\n}',
+    declaration: 'export interface TeamGraphChange {\n    taskId: TeamTaskId;\n    expectedRevision: number;\n    reads?: readonly TeamResourceRead[];\n    writes?: readonly TeamResource[];\n    description?: string;\n    keepRunning?: boolean;\n}',
   },
   {
     name: 'TeamGraphEdge',
     declaration: 'export interface TeamGraphEdge {\n    from: TeamTaskId;\n    to: TeamTaskId;\n    reason: \'produce\' | \'current\' | \'serialize\' | \'hold\' | \'request\' | \'explicit\';\n    resource?: TeamResourceId;\n    fromAccess?: \'read\' | \'write\';\n    toAccess?: \'read\' | \'write\';\n}',
   },
   {
+    name: 'TeamGraphHold',
+    declaration: 'export interface TeamGraphHold {\n    resource: TeamResourceId;\n    heldMs: number;\n    oldestWaitMs: number;\n    waiterMs: number;\n    waiting: number;\n    reviewed: boolean;\n}',
+  },
+  {
     name: 'TeamGraphNode',
-    declaration: 'export interface TeamGraphNode {\n    id: TeamTaskId;\n    revision: number;\n    status: TeamTaskStatus;\n    owner?: string;\n    ready: boolean;\n    blockers: number;\n    dependents: number;\n    unlocks: number;\n    cycle?: TeamTaskId;\n    access?: \'read\' | \'current\' | \'write\';\n    request?: \'read\' | \'current\' | \'write\';\n}',
+    declaration: 'export interface TeamGraphNode {\n    id: TeamTaskId;\n    revision: number;\n    status: TeamTaskStatus;\n    owner?: string;\n    ready: boolean;\n    blockers: number;\n    dependents: number;\n    unlocks: number;\n    cycle?: TeamTaskId;\n    access?: \'read\' | \'current\' | \'write\';\n    request?: \'read\' | \'current\' | \'write\';\n    hold?: TeamGraphHold;\n}',
   },
   {
     name: 'TeamGraphPlan',

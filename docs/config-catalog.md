@@ -193,6 +193,10 @@ export interface Config {
   readonly maxWriterBypasses?: number
   /** Minimum distinct writers for a resource hotspot. Defaults to 5, minimum 2. */
   readonly writeHotspotThreshold?: number
+  /** Minimum continuous wait in milliseconds before a resource review. */
+  readonly resourceReviewMinMs?: number
+  /** Cumulative milliseconds of the current waiting tasks required for review. Zero disables timed reviews. */
+  readonly resourceReviewBudgetMs?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-agent-team -->

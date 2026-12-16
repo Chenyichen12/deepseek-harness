@@ -131,6 +131,18 @@ export interface TeamGraphSummary {
   hotspots: number
 }
 
+/** Continuous contention on one granted resource since the last scheduler start or resume. */
+export interface TeamGraphHold {
+  resource: TeamResourceId
+  heldMs: number
+  oldestWaitMs: number
+  /** Sum of the current waiters' elapsed times, counting each task once. */
+  waiterMs: number
+  waiting: number
+  /** The Lead has received a notice for this episode of contention. */
+  reviewed: boolean
+}
+
 /** A task's immediate impact and cycle membership, ranked for planning. */
 export interface TeamGraphNode {
   id: TeamTaskId
@@ -144,6 +156,8 @@ export interface TeamGraphNode {
   cycle?: TeamTaskId
   access?: 'read' | 'current' | 'write'
   request?: 'read' | 'current' | 'write'
+  /** Most pressing current resource hold in this query, while automatic review is enabled. */
+  hold?: TeamGraphHold
 }
 
 /** Task and edge pages use the same cursor. Cycle labels identify a member of the component. */
@@ -161,6 +175,8 @@ export interface TeamGraphChange {
   reads?: readonly TeamResourceRead[]
   writes?: readonly TeamResource[]
   description?: string
+  /** Preview the active owner continuing with a subset of its current grants. */
+  keepRunning?: boolean
 }
 
 /** Read-only simulation unless the Lead explicitly requests a pending-task rewrite. */
@@ -185,7 +201,7 @@ export interface TeamSchedule {
   writeHotspotThreshold?: number
   /** Lead's objective and acceptance criteria, independent of executable tasks. */
   goal?: string
-  /** Ordered milestones. Only blockedBy determines dispatch order. */
+  /** Ordered milestones. Resource grants and unfinished prerequisites determine dispatch order. */
   plan?: string[]
   status: 'running' | 'paused' | 'blocked' | 'review' | 'finished'
   running: number
@@ -313,6 +329,10 @@ export interface Config {
   readonly maxWriterBypasses?: number
   /** Minimum distinct writers for a resource hotspot. Defaults to 5, minimum 2. */
   readonly writeHotspotThreshold?: number
+  /** Minimum continuous wait in milliseconds before a resource review. */
+  readonly resourceReviewMinMs?: number
+  /** Cumulative milliseconds of the current waiting tasks required for review. Zero disables timed reviews. */
+  readonly resourceReviewBudgetMs?: number
 }
 
 /** Input for creating one shared task. */

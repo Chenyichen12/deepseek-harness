@@ -6,6 +6,8 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { DependencyIndex } from './graph/dependencies.ts'
 import { TaskResourceGraph } from './graph/index.ts'
+import type { ResourceHoldTracker } from './graph/holds.ts'
+import { retainsOnlyGrantedAccess } from './graph/narrow.ts'
 import { TeamError } from './error.ts'
 import type { TeamJournal } from './journal.ts'
 import type { TeamState } from './projection.ts'
@@ -148,14 +150,14 @@ export class TeamTaskBoard {
    * @param root - owner of the board.
    * @param query - optional focus and page.
    * @param threshold - configured hotspot threshold.
+   * @param reviews - live wait measurements from the current scheduler, if running.
    * @returns a detached graph page.
    */
-  graph(root: Agent, query: TeamGraphQuery, threshold: number): TeamGraphView {
+  graph(root: Agent, query: TeamGraphQuery, threshold: number, reviews?: ResourceHoldTracker): TeamGraphView {
     const graph = new TaskResourceGraph(this.state(root), threshold)
-    if (!query.resource) return graph.inspect(query)
-    const [resource] = declarationsForWorkspace({ reads: [query.resource] }).reads
-    if (!resource) throw new TeamError('Specify a resource', 'TEAM_INVALID_ARGUMENT')
-    return graph.inspect({ ...query, resource })
+    const resource = query.resource && declarationsForWorkspace({ reads: [query.resource] }).reads[0]
+    const pressure = reviews?.inspect(graph.index, Math.floor(performance.now()), resource)
+    return graph.inspect(resource ? { ...query, resource } : query, pressure)
   }
 
   /** Validate all replacements before publishing any of them under the dispatch lock.
@@ -182,13 +184,22 @@ export class TeamTaskBoard {
         }
         const task = graph.index.task(id)
         if (task.revision !== change.expectedRevision) throw new TeamError('Read the latest revision of ' + id, 'TEAM_TASK_STALE_REVISION')
+        if (change.keepRunning && (plan.apply || task.status !== 'in_progress')) {
+          throw new TeamError('Only preview retained grants for a running task. Ask the owner to edit access.', 'TEAM_TASK_BLOCKED')
+        }
         if (task.status !== 'pending' && (plan.apply || task.status !== 'in_progress')) {
           throw new TeamError('Only pending tasks can be rewritten. Ask active owners to yield safely.', 'TEAM_TASK_BLOCKED')
         }
-        changes.set(id, {
-          ...this.withoutOwner(task), ...replaceAccess(task, change), status: 'pending', revision: task.revision + 1,
+        const grant = replaceAccess(task, change)
+        if (change.keepRunning && !retainsOnlyGrantedAccess(task, grant)) {
+          throw new TeamError('Narrow existing scopes and keep access modes and read versions unchanged.', 'TEAM_INVALID_ARGUMENT')
+        }
+        const next = {
+          ...task, ...grant, revision: task.revision + 1,
           ...(change.description !== undefined && { description: requiredText(change.description, 'description', 16_384) }),
-        })
+        }
+        if (change.keepRunning) changes.set(id, next)
+        else changes.set(id, { ...this.withoutOwner(next), status: 'pending' })
       }
       const result = graph.preview(changes)
       if (!plan.apply) return result

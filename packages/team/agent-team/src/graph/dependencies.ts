@@ -9,6 +9,8 @@ import { TaskOrder } from './order.ts'
 interface Link {
   edge: TeamGraphEdge
   scope?: TeamResource
+  /** Original grant, which can cover a wider scope than the intersection shown on the edge. */
+  held?: TeamResource
 }
 
 interface Blocker {
@@ -107,16 +109,16 @@ export class DependencyIndex extends TaskOrder {
   }
 
   private link(from: TeamTaskId, to: TeamTaskId, reason: TeamGraphEdge['reason'], scope: TeamResource,
-    fromAccess: 'read' | 'write', toAccess: 'read' | 'write') {
+    fromAccess: 'read' | 'write', toAccess: 'read' | 'write', held?: TeamResource) {
     this.add(from, to)
     const ids = this.resourcePredecessors.get(to) ?? new Set<TeamTaskId>()
     ids.add(from)
     this.resourcePredecessors.set(to, ids)
-    this.links.push({ edge: { from, to, reason, resource: resourceId(scope), fromAccess, toAccess }, scope })
+    this.links.push({ edge: { from, to, reason, resource: resourceId(scope), fromAccess, toAccess }, scope, ...(held && { held }) })
   }
 
   private block(task: TeamTaskSnapshot, b: Blocker, reason: 'hold' | 'request') {
-    this.link(b.task.id, task.id, reason, intersection(b.requested, b.held), b.fromAccess, b.toAccess)
+    this.link(b.task.id, task.id, reason, intersection(b.requested, b.held), b.fromAccess, b.toAccess, b.held)
   }
 
   /** Existing grants take precedence. A new input still needs its planned producer. */

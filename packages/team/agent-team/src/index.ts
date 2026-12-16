@@ -12,6 +12,7 @@ import { TeamJournal } from './journal.ts'
 import { teamProjectionDefinition, type TeamProjectionState } from './projection.ts'
 import { DEFAULT_WRITE_HOTSPOT_THRESHOLD } from './diagnostics.ts'
 import { TeamScheduler } from './scheduler.ts'
+import type { ResourceReviewPolicy } from './graph/holds.ts'
 import { DependencyIndex } from './graph/dependencies.ts'
 import { resources } from './resources.ts'
 import { TeamTaskBoard } from './task-board.ts'
@@ -35,6 +36,7 @@ export type { TeamResourceDefinition } from './resources.ts'
 export { TeamId, TeamMessageId, TeamTaskId } from './types.ts'
 export { TeamError } from './error.ts'
 export { TaskResourceGraph } from './graph/index.ts'
+export { ResourceHoldTracker, type ResourceReviewPolicy } from './graph/holds.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -43,6 +45,8 @@ declare module '@deepseek-ai/cordis' {
 }
 
 const DEFAULT_MAX_TASKS = 256
+const DEFAULT_REVIEW_MIN_MS = 60_000
+const DEFAULT_REVIEW_BUDGET_MS = 180_000
 
 /** Configuration keys removed when Team reused subagent creation and messaging. */
 const REMOVED_CONFIG_KEYS = ['maxMembers', 'maxMessageBytes', 'disposalTimeoutMs'] as const
@@ -62,6 +66,8 @@ export class TeamService extends TypertRemoteService {
   static Config: z<Config> = z.object({
     schedulerProvider: z.string().default('spawn'),
     writeHotspotThreshold: z.number().step(1).min(2).default(DEFAULT_WRITE_HOTSPOT_THRESHOLD),
+    resourceReviewMinMs: z.number().step(1).min(1).default(DEFAULT_REVIEW_MIN_MS),
+    resourceReviewBudgetMs: z.number().step(1).min(0).default(DEFAULT_REVIEW_BUDGET_MS),
     maxWriterBypasses: z.number().step(1).min(1).default(8),
     maxTasks: z.number().step(1).min(1).default(DEFAULT_MAX_TASKS),
     defaultEnabled: z.boolean().default(false),
@@ -71,6 +77,7 @@ export class TeamService extends TypertRemoteService {
   private readonly schedulers = new Map<Agent, TeamScheduler>()
   private readonly provider: string
   private readonly writeHotspotThreshold: number
+  private readonly reviewPolicy: ResourceReviewPolicy
   private readonly bypasses: number
   private readonly maxTasks: number
   private readonly defaultEnabled: boolean
@@ -91,6 +98,11 @@ export class TeamService extends TypertRemoteService {
     this.writeHotspotThreshold = config.writeHotspotThreshold ?? DEFAULT_WRITE_HOTSPOT_THRESHOLD
     if (!Number.isSafeInteger(this.writeHotspotThreshold) || this.writeHotspotThreshold < 2) {
       throw new TeamError('writeHotspotThreshold must be an integer of at least 2', 'TEAM_INVALID_CONFIG')
+    }
+    this.reviewPolicy = {
+      minMs: positiveLimit('resourceReviewMinMs', config.resourceReviewMinMs ?? DEFAULT_REVIEW_MIN_MS),
+      budgetMs: config.resourceReviewBudgetMs === 0 ? 0
+        : positiveLimit('resourceReviewBudgetMs', config.resourceReviewBudgetMs ?? DEFAULT_REVIEW_BUDGET_MS),
     }
     this.bypasses = positiveLimit('maxWriterBypasses', config.maxWriterBypasses ?? 8)
     this.maxTasks = positiveLimit('maxTasks', config.maxTasks ?? DEFAULT_MAX_TASKS)
@@ -241,7 +253,8 @@ export class TeamService extends TypertRemoteService {
    * @returns current bottlenecks, runnable counts and reasoned dependencies.
    */
   graph(caller: Agent, query: TeamGraphQuery = {}): TeamGraphView {
-    return this.tasks.graph(this.ctx.subagents.rootOf(caller), query, this.writeHotspotThreshold)
+    const root = this.ctx.subagents.rootOf(caller)
+    return this.tasks.graph(root, query, this.writeHotspotThreshold, this.schedulers.get(root)?.reviews)
   }
 
   /** Preview a replacement or, as Lead, commit checked pending revisions before the next dispatch.
@@ -295,7 +308,8 @@ export class TeamService extends TypertRemoteService {
     if (action !== 'status' && caller !== root) throw new TeamError('Only the Lead controls scheduling', 'TEAM_LEAD_REQUIRED')
     let scheduler = this.schedulers.get(root)
     if (!scheduler) {
-      scheduler = new TeamScheduler(this.ctx, root, this.journal, this.provider, this.bypasses, this.writeHotspotThreshold)
+      scheduler = new TeamScheduler(this.ctx, root, this.journal, this.provider, this.bypasses,
+        this.writeHotspotThreshold, this.reviewPolicy)
       this.schedulers.set(root, scheduler)
     }
     return action === 'status' ? scheduler.status() : scheduler.control(action, revision, goal, plan)

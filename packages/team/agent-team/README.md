@@ -109,14 +109,29 @@ flowchart LR
     Graph -->|Ready tasks| Scheduler
     Scheduler -->|Reserve and dispatch| Worker
     Graph -->|Cycles or hot resources| Lead
+    Graph -->|Active grants and waiting tasks| Reviews
+    Reviews -->|Wait budget reached| Lead
+    Lead -->|Request safe handoff| Worker
     Scheduler -->|Milestones or failures| Lead
 ```
 
 Use `team_task_update` with `edit` to replace a changed list. Omitting a list preserves it. An empty list drops that access. Finish using removed files first. For a new input with a pending producer, stop safely and `yield` with the revised lists and handoff `output`. The task gives up all grants and waits in the queue. A plain `release` retains the planned inputs and outputs.
 
-Use `team_graph` at a decision point. Edges point from prerequisite to dependent. `unlocks` counts pending tasks with just this blocker. A cycle label groups tasks that need a change. Other work can proceed. Use `team_graph_plan` to compare ready counts and cycle membership after changing declarations. Previewing active work assumes its owner yields. Only the Lead can apply changes, only to pending tasks, with every expected revision checked before the first write. The scheduler cannot dispatch between changes. Each task has its own log entry. After an unconfirmed save, reread every affected task.
+Use `team_graph` at a decision point. Edges point from prerequisite to dependent. `unlocks` counts pending tasks with just this blocker. A cycle label groups tasks that need a change. Other work can proceed. Use `team_graph_plan` to compare ready counts and cycle membership after changing declarations. An active task preview assumes the owner yields unless the change sets `keep_running: true`. This option previews the owner continuing with a subset of the same grants. Only the Lead can apply changes, only to pending tasks, with every expected revision checked before the first write. The scheduler cannot dispatch between changes. Each task has its own log entry. After an unconfirmed save, reread every affected task.
 
 For offline analysis, import [`TaskResourceGraph`](src/graph/index.ts) from `@deepseek-ai/dsh-agent-team`. Construct it with `new TaskResourceGraph({ tasks, waits }, writeHotspotThreshold)` using a snapshot of canonical declarations. `inspect({})` shows the current order and `preview(replacements)` compares alternate task revisions without starting a Session. It indexes files and enclosing directories and chains writers of the same scope. Dense sets of distinct producers and consumers can still produce many edges. Graph queries page the result. Scheduling prioritizes eligible tasks that unblock other tasks when contention and writer age are equal.
+
+### Reviewing long resource holds
+
+The scheduler tracks each active grant. A pending task or a worker with a denied edit counts once per grant, even if several files overlap one directory. It counts only while active grants are the only remaining prerequisites. Cycles trigger their own notice. Shared reads create no wait.
+
+The Lead receives a `Resource hold review` notice when the oldest continuous wait reaches `agent-team.config.resourceReviewMinMs` (default 60000) and the sum of current wait durations reaches `resourceReviewBudgetMs` (default 180000). Both use integer milliseconds. Set the budget to 0 to disable timed reviews. With the defaults, one waiter needs 180 seconds, two starting together need 90 seconds and three or more need 60 seconds. The separate writer hotspot threshold still applies.
+
+One timer checks the next deadline against the current graph. A wait ends when its conflict disappears. The Lead receives one review per grant while demand continues. If only pending tasks are waiting and all slots are full, the scheduler defers the notice until capacity returns. A blocked edit from a running worker still qualifies at capacity. Pausing clears the measurements. `team_graph` ranks holders by cumulative wait within the query. Host logs tagged `team/resource-review` record the tasks, grants and thresholds.
+
+For example, a worker has finished `shared.js` and still needs to write `tail.js`. Preview keeping only `tail.js` and check `gainedReady`. If the output is stable, ask its owner to release `shared.js` through `edit`. Keep the grant when another edit is still necessary.
+
+For offline analysis, call `ResourceHoldTracker.update(graph.index, now)` on successive board revisions and after the returned delay. Supply monotonic integer milliseconds. `inspect` reads the current measurements without acknowledging a review.
 
 ### Waiting and interruption
 
@@ -154,6 +169,7 @@ Task commits stay separate from Agent input waiting; [`wait_agent`](../../subage
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry, configuration validation, and task service registration |
+| [`src/graph/holds.ts`](src/graph/holds.ts) | Resource wait measurements and next review deadline |
 | [`src/task-board.ts`](src/task-board.ts) | Task CAS commands, DAG validation, and derived views |
 | [`src/journal.ts`](src/journal.ts) | Serialized Lead-log transactions and commit notification |
 | [`src/projection.ts`](src/projection.ts) | Replay of saved mode and task records, publishing the `agentTeam` client view |

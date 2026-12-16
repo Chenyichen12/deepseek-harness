@@ -3,7 +3,7 @@ import { diagnose } from '../diagnostics.ts'
 import { TeamError } from '../error.ts'
 import { type access, holds, overlaps, targets } from '../resources.ts'
 import type {
-  TeamGraphEdge, TeamGraphNode, TeamGraphQuery, TeamGraphResult, TeamGraphSummary, TeamGraphView, TeamResource,
+  TeamGraphEdge, TeamGraphHold, TeamGraphNode, TeamGraphQuery, TeamGraphResult, TeamGraphSummary, TeamGraphView, TeamResource,
   TeamResourceWait, TeamTaskId, TeamTaskSnapshot,
 } from '../types.ts'
 import { DependencyIndex } from './dependencies.ts'
@@ -49,9 +49,10 @@ export class TaskResourceGraph {
 
   /** Focus on the current constraints of one task or overlapping scope.
    * @param query - optional focus and page. The default returns the first 50 nodes and links.
+   * @param pressure - optional measured holds for this revision and resource focus.
    * @returns detached task and edge pages with global counts.
    */
-  inspect(query: TeamGraphQuery): TeamGraphView {
+  inspect(query: TeamGraphQuery, pressure?: ReadonlyMap<TeamTaskId, TeamGraphHold>): TeamGraphView {
     const { taskId, resource, cursor = 0, limit = 50 } = query
     if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
       (taskId !== undefined && resource !== undefined)) {
@@ -91,16 +92,18 @@ export class TaskResourceGraph {
       if (resource && !granted && !requested) continue
       const owner = task.ownerName ?? task.ownerId
       const cycle = this.cycles.get(id)
+      const hold = pressure?.get(id)
       const blockers = this.index.blockerCount(id)
       nodes.push({
         id, revision, status, blockers, ready: status === 'pending' && !blockers,
         dependents: this.index.dependents(id).length, unlocks: this.index.unlocks(id).length,
-        ...(owner && { owner }), ...(cycle && { cycle }),
+        ...(owner && { owner }), ...(cycle && { cycle }), ...(hold && { hold: { ...hold } }),
         ...(granted && { access: granted }), ...(requested && { request: requested }),
       })
     }
     nodes.sort((a, b) => Number(b.id === taskId) - Number(a.id === taskId) ||
-      Number(!!b.cycle) - Number(!!a.cycle) || b.unlocks - a.unlocks || b.dependents - a.dependents)
+      Number(!!b.cycle) - Number(!!a.cycle) || (b.hold?.waiterMs ?? 0) - (a.hold?.waiterMs ?? 0) ||
+      b.unlocks - a.unlocks || b.dependents - a.dependents)
     return {
       summary: { ...this.summary }, tasks: nodes.slice(cursor, end), edges,
       ...(end < Math.max(nodes.length, distinct.size) && { nextCursor: end }),

@@ -13,12 +13,16 @@ import { holds } from './resources.ts'
 import { diagnose } from './diagnostics.ts'
 import { DependencyIndex } from './graph/dependencies.ts'
 import { planDispatch } from './graph/dispatch.ts'
+import { ResourceHoldTracker, type ResourceReviewPolicy } from './graph/holds.ts'
 import type { TeamDiagnostics, TeamSchedule, TeamTaskId, TeamTaskSnapshot } from './types.ts'
 
 type DispatchStatus = TeamSchedule & TeamDiagnostics & { writeHotspotThreshold: number }
 
 /** One live root's dispatch loop. No activation handles are restored from checkpoints. */
 export class TeamScheduler {
+  /** Grant ages and current waiters for live graph queries. */
+  readonly reviews: ResourceHoldTracker
+  private reviewTimer?: ReturnType<typeof setTimeout>
   private pressure = new Set<string>()
   private readonly waiters = new Set<() => void>()
   private active = false
@@ -38,9 +42,13 @@ export class TeamScheduler {
    * @param provider - local child provider.
    * @param threshold - writer bypass limit.
    * @param writeHotspotThreshold - minimum distinct writers for Lead intervention.
+   * @param reviewPolicy - wait times required for timed intervention.
    */
   constructor(private readonly ctx: Context, private readonly root: Agent, private readonly journal: TeamJournal,
-    private readonly provider: string, private readonly threshold: number, private readonly writeHotspotThreshold: number) {}
+    private readonly provider: string, private readonly threshold: number, private readonly writeHotspotThreshold: number,
+    private readonly reviewPolicy: ResourceReviewPolicy) {
+    this.reviews = new ResourceHoldTracker(reviewPolicy)
+  }
 
   /** Wait for the next decision or inbox input. Register before checking for already queued input.
    * @param signal - cancellation from the Lead tool.
@@ -74,15 +82,23 @@ export class TeamScheduler {
     for (const wake of this.waiters) wake()
   }
 
+  private resetReviews() {
+    clearTimeout(this.reviewTimer)
+    delete this.reviewTimer
+    this.reviews.reset()
+  }
+
   /** Stop new reservations synchronously when Team mode is disabled. */
   pause(): void {
     this.active = false
+    this.resetReviews()
     this.signalDecision()
   }
 
   /** Stop dispatch when the root or plugin goes away. */
   dispose(): void {
     this.active = false
+    this.resetReviews()
     this.lifetime.abort()
   }
 
@@ -100,6 +116,7 @@ export class TeamScheduler {
   }
 
   private async report(status: TeamSchedule['status'], reason?: string, objective?: string, milestones?: string[]) {
+    if (status !== 'running') this.resetReviews()
     const root = this.root
     const state = this.journal.state(root)
     const { running, limit } = this.ctx.subagents.capacityOf(root)
@@ -188,11 +205,20 @@ export class TeamScheduler {
     }
   }
 
-  private advise(graph: DependencyIndex) {
+  private advise(graph: DependencyIndex, availableSlots: number) {
     if (!this.active) return
     const state = this.journal.state(this.root)
     const { hotspots } = diagnose(state, 0, this.writeHotspotThreshold, graph)
-    const cycles = graph.cycles().filter(group => group.every(id => graph.task(id).status === 'pending'))
+    const components = graph.cycles()
+    const cycles = components.filter(group => group.every(id => graph.task(id).status === 'pending'))
+    const { due, delay } = this.reviews.update(graph, Math.floor(performance.now()), { cycles: components, availableSlots })
+    clearTimeout(this.reviewTimer)
+    delete this.reviewTimer
+    if (delay !== undefined) {
+      // A deadline only requests a fresh board transaction. Changed or released grants cannot trigger a stale notice.
+      this.reviewTimer = setTimeout(() => { this.wake() }, Math.min(delay, 2_147_483_647))
+      this.reviewTimer.unref()
+    }
     const failed = state.tasks.filter(t => t.status === 'failed').map(t => t.id)
     const completed = (state.schedule?.plan ?? []).filter((phase) => {
       const tasks = state.tasks.filter(t => t.status !== 'deleted' && milestoneFor(state.schedule?.plan, t.phase) === phase)
@@ -212,15 +238,26 @@ export class TeamScheduler {
     collect('Resource cycles: ', cycles.map(group => group.join(', ')))
     collect('Write hotspots: ', hotspots.map(h => h.resource))
     collect('Failed tasks: ', failed)
+    const first = due[0]
+    if (first) {
+      const { task, hold } = first
+      this.ctx.logger.info('team/resource-review ' + JSON.stringify({ teamId: state.id, availableSlots, ...this.reviewPolicy, due }))
+      messages.push('Resource hold review ' + JSON.stringify({
+        count: due.length, task, ...hold, availableSlots, unlocks: graph.unlocks(task).length, ...this.reviewPolicy,
+      }) + '. Inspect team_graph and preview partial releases with team_graph_plan keep_running=true. ' +
+        'Weigh gainedReady and available slots against handoff cost. Ask the owner to release only stable outputs or unused reads. ' +
+        'Let nearly finished work complete when that is faster.')
+    }
     this.pressure = current
     if (!messages.length) return
     this.ctx.logger.info('team/pressure ' + JSON.stringify({
       teamId: state.id, hotspots, cycles, failed, completed, writeHotspotThreshold: this.writeHotspotThreshold,
     }))
-    if (this.root.status === 'running') {
+    if (first || this.root.status === 'running') {
+      if (!first) messages.push('Use team_graph to inspect affected tasks and adjust their declarations or split work.')
+      messages.push('Leave unrelated workers running.')
       this.root.steer(createUserMessage({ source: { kind: 'team-notice', teamId: state.id }, content: [{
-        type: 'text', text: messages.join('\n') +
-          '\nUse team_graph to inspect affected tasks and adjust their declarations or split work. Leave unrelated workers running.',
+        type: 'text', text: messages.join('\n'),
       }] }))
     }
     this.signalDecision()
@@ -254,8 +291,9 @@ export class TeamScheduler {
             : 'Inspect failed tasks, dependencies, missing owners and available capacity.'
           const status = blocked ? 'blocked' : 'running'
           await this.report(done ? 'review' : status, blocked ? reason : undefined)
-          if (!done && !blocked && state.tasks.some(t => t.status !== 'completed' && t.status !== 'deleted')) {
-            this.advise(graph)
+          if (!done && !blocked) {
+            if (state.tasks.some(t => t.status !== 'completed' && t.status !== 'deleted')) this.advise(graph, slots)
+            else this.resetReviews()
           }
           return
         }
@@ -291,9 +329,11 @@ export class TeamScheduler {
   private async launch(task: TeamTaskSnapshot, ownerId: SessionId, reuse: boolean) {
     const root = this.root
     const prompt = [{ type: 'text' as const, text: 'Execute assigned Team task ' + task.id + ': ' + task.subject +
-      '. Read team_task_get before working. If this assignment is large, consider splitting it and publishing independent subtasks with ' +
-      'team_task_create (parent_task_id: ' + task.id + '). Use narrow resource declarations and continue your own part. ' +
-      'Keep reads and writes accurate as you discover or drop files. A new input may require yielding for its producer. ' +
+      '. Read team_task_get first. Publish independent work early with team_task_create (parent_task_id: ' + task.id + '). ' +
+      'Use narrow reads and writes. Prioritize outputs that other workers need when practical. ' +
+      'Once an output is stable and needs no more edits, release it with team_task_update edit. Drop reads after last use. ' +
+      'Continue the remaining work without waiting for the Lead. ' +
+      'A new input may require yielding for its producer. ' +
       'Record the result on completion with the latest revision. Message the Lead only for decisions. ' + task.description }]
     const signal = this.lifetime.signal
     let name: string

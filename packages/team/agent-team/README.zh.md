@@ -109,14 +109,29 @@ flowchart LR
     Graph -->|Ready tasks| Scheduler
     Scheduler -->|Reserve and dispatch| Worker
     Graph -->|Cycles or hot resources| Lead
+    Graph -->|Active grants and waiting tasks| Reviews
+    Reviews -->|Wait budget reached| Lead
+    Lead -->|Request safe handoff| Worker
     Scheduler -->|Milestones or failures| Lead
 ```
 
 用 `team_task_update` 的 `edit` 替换有变化的列表，省略的列表保持原样，空列表清除该类访问。先停止使用要移除的文件。如果新增输入需要等待产出任务，安全停下后用 `yield` 一并提交新列表和交接说明 `output`，释放全部占用并重新排队。仅用 `release` 仍会保留计划中的输入和输出。
 
-需要决策时用 `team_graph` 查看依赖。边从前置任务指向依赖它的任务。`unlocks` 表示只差这个前置条件的待执行任务数。相同的环标识表示这些任务需要调整，其他任务仍可继续。用 `team_graph_plan` 预演变更，比较就绪任务数和环成员。预演运行中的任务时，假设执行者已让出任务。只有 Lead 可以应用修改，且仅能改待执行任务。系统在首次写入前校验全部预期版本，调度器不会在变更之间派工。每个任务单独记入日志，保存未确认时请重读所有受影响任务。
+需要决策时用 `team_graph` 查看依赖。边从前置任务指向依赖它的任务。`unlocks` 表示只差这个前置条件的待执行任务数。相同的环标识表示这些任务需要调整，其他任务仍可继续。用 `team_graph_plan` 预演变更，比较就绪任务数和环成员。预演运行中的任务时，默认假设执行者已让出任务。在单项变更中指定 `keep_running: true` 可以预演执行者缩小现有占用后继续工作。只有 Lead 可以应用修改，且仅能改待执行任务。系统在首次写入前校验全部预期版本，调度器不会在变更之间派工。每个任务单独记入日志，保存未确认时请重读所有受影响任务。
 
 离线分析时，从 `@deepseek-ai/dsh-agent-team` 导入 [`TaskResourceGraph`](src/graph/index.ts)，用规范化后的任务板快照构造 `new TaskResourceGraph({ tasks, waits }, writeHotspotThreshold)`。`inspect({})` 查看当前顺序，`preview(replacements)` 比较不同任务版本，无需启动 Session。图按文件和上级目录建立索引，同一范围的写任务串成一条链。大量不同的产出任务和消费任务仍可能产生密集的边，查询结果按页返回。在竞争情况和写任务等待轮数相同时，调度器优先派发能解除更多阻塞的就绪任务。
+
+### 处理长时间占用的资源
+
+调度运行期间，系统按运行中任务持有的资源分别计时。待执行任务和申请变更被拒的 Worker 只在剩余前置条件全部为运行中的资源占用时计入等待。同一任务等同一目录下的多个文件只计一次。依赖环另行通知。共享读取不产生等待。
+
+最长连续等待达到 `agent-team.config.resourceReviewMinMs`（默认 60000），并且当前各任务等待时间之和达到 `resourceReviewBudgetMs`（默认 180000）时，Lead 收到 `Resource hold review` 通知。两个配置值均为整数毫秒。预算设为 0 可关闭定时提醒。按默认值，一个任务等待 180 秒、两个任务同时等待 90 秒、三个及以上任务同时等待 60 秒会触发提醒。写入热点阈值独立生效。
+
+每个调度器只设置一个计时器，到期后重新核对当前图。冲突消失即结束对应等待。对同一持有者的同一资源，持续等待期间只提醒一次。若仅有待执行任务在等待且所有执行槽已占满，调度器会等到有空位时再决定是否提醒。运行中的 Worker 申请变更受阻时，即使满载也可触发提醒。暂停时清空计时。`team_graph` 按查询范围内的累计等待给持有者排序。Host 日志 `team/resource-review` 记录任务、资源和阈值。
+
+例如，Worker 已写完 `shared.js`，还要写 `tail.js`。Lead 可以预演只保留 `tail.js`，查看 `gainedReady`。若产出已稳定，就请持有者通过 `edit` 释放 `shared.js`。如果还要修改这个文件，就保留占用。
+
+离线分析时，在任务板每次更新和返回的等待时间到期时调用 `ResourceHoldTracker.update(graph.index, now)`。时间参数使用单调递增的整数毫秒。`inspect` 只读取当前指标，不会将提醒标为已发送。
 
 ### 等待与中断
 
@@ -154,6 +169,7 @@ flowchart LR
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口、配置校验和任务服务注册 |
+| [`src/graph/holds.ts`](src/graph/holds.ts) | 资源等待指标与下一次提醒时间 |
 | [`src/task-board.ts`](src/task-board.ts) | 任务 CAS 命令、DAG 校验与派生视图 |
 | [`src/journal.ts`](src/journal.ts) | 串行化的 Lead 日志事务与提交通知 |
 | [`src/projection.ts`](src/projection.ts) | 回放保存的模式与任务记录，发布 `agentTeam` 客户端视图 |
