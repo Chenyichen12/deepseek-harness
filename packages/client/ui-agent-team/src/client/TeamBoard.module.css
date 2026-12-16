@@ -33,6 +33,17 @@
   text-overflow: ellipsis;
 }
 
+.milestones {
+  margin-block: 0 6px;
+  padding-inline-start: 20px;
+}
+
+.milestones button {
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .history {
   max-height: 15rem;
   overflow: auto;

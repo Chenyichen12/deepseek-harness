@@ -1074,18 +1074,19 @@ it('updates the Lead goal, write hotspots and resource history from the live boa
     const agent = scaffold.ctx.agents.list()[0]!
     const board = scaffold.ctx.agentTeams
     await board.setEnabled(agent, true)
-    const first = await board.createTask(agent, { subject: 'Module A', description: 'First', writeScopes: ['src'] })
+    const first = await board.createTask(agent, { subject: 'Module A', description: 'First', phase: 'Prepare modules', writeScopes: ['src'] })
     const owner = await board.updateTask(agent, { action: 'claim', taskId: first.id, expectedRevision: 1 })
     for (const name of ['b', 'c', 'd', 'e']) {
       await board.createTask(agent, { subject: 'Module ' + name, description: name, writeScopes: ['src/' + name] })
     }
-    await board.schedule(agent, 'start', undefined, 'Deliver five modules')
+    await board.schedule(agent, 'start', undefined, 'Deliver five modules', ['Prepare modules'])
     await board.schedule(agent, 'pause')
     await showSharedTasksSection(page)
     const section = page.locator('[data-session-panel-section="team-resources"]')
     await section.getByText(/0\/5 · Resources 5/u).first().click()
     const view = section.locator('[data-team-overview]')
     await view.getByText('Deliver five modules', { exact: true }).waitFor()
+    await view.getByRole('button', { name: 'Prepare modules' }).waitFor()
     await view.getByText('Write hotspots 1', { exact: true }).waitFor()
     await board.updateTask(agent, { action: 'edit', taskId: first.id, expectedRevision: owner.revision, writeScopes: ['src/a'] })
     await view.getByText('Write hotspots 1', { exact: true }).waitFor({ state: 'detached' })

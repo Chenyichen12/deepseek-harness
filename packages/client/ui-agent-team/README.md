@@ -35,7 +35,7 @@ The [Web bundle](../../bundle/web-app/README.md) loads this package by default. 
 
 ### Inspect the task board
 
-Expand Resources in the root Session panel to inspect the goal, progress, available capacity, blockers, write hotspots, access holders and waiting tasks. Expand the history to review scheduler transitions and access changes. Filter by status, conflict, creator or owner, or switch to the task tree. Both sections are read-only.
+Expand Resources in the root Session panel to inspect the goal, progress, available capacity, blockers, write hotspots, access holders and waiting tasks. Select a milestone to filter tasks and expand a task to review its latest output. Expand the history to review scheduler transitions and access changes. Filter by status, conflict, creator or owner, or switch to the task tree. Both sections are read-only.
 
 Pending tasks (both ready and blocked) use `waiting`, in-progress tasks use `running`, completed tasks use `done`, and a projection failure uses `attention`; each row sets `time: null` because shared tasks carry no state-change timestamp, so the panel shows no elapsed or relative duration.
 

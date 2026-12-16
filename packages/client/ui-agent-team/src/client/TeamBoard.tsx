@@ -108,10 +108,12 @@ type Translator = TeamTaskContentProps['t']
 function TaskInfo({ task, t, jump }: { task: TeamTaskView; t: Translator; jump?: (path: string) => void }) {
   const lines = [
     [t('creator'), task.creatorName], [t('source'), task.parentTaskId],
+    [t('phase'), task.phase],
     [t('dependencies'), task.blockedBy.join(', ')],
     [t('conflicts'), task.conflicts?.map(c => c.resource + ' · ' + c.owner + ' (' + c.taskId + ')').join(', ')],
   ]
   return <>
+    {task.output && <div className={css.description}><strong>{t('output')}</strong> {task.output}</div>}
     {lines.map(([label, value]) => value ? <div key={label}><strong>{label}</strong> {value}</div> : null)}
     {(['reads', 'writes'] as const).map(key => task[key]?.length ? <div key={key}>
       <strong>{t(key)}</strong>{' '}
@@ -135,6 +137,7 @@ function Overview({ team, t }: { team: TeamProjection; t: Translator }) {
   const occupied = rows.filter(row => row.readers.length || row.writers.length).length
   const ids = rows.find(row => row.id === filter)
   const matches = (task: VisibleTask) => !filter || filter === task.status || (filter === 'conflicts' && task.conflicts?.length)
+    || (task.phase && filter === 'phase:' + task.phase)
     || filter === 'owner:' + task.ownerName || filter === 'creator:' + task.creatorName
     || (ids && [...ids.readers, ...ids.writers, ...ids.waitingReaders, ...ids.waitingWriters].includes(task.id))
   const jumpToResource = useCallback((path: string) => {
@@ -156,6 +159,21 @@ function Overview({ team, t }: { team: TeamProjection; t: Translator }) {
   }
   return <div className={css.details} data-team-overview="">
     {schedule?.goal && <div className={css.description}><strong>{t('goal')}</strong><p>{schedule.goal}</p></div>}
+    {!!schedule?.plan?.length && <details open>
+      <summary>{t('plan')}</summary>
+      <ol className={css.milestones}>
+        {schedule.plan.map((phase) => {
+          const group = tasks.filter(task => task.phase === phase)
+          const done = group.filter(task => task.status === 'completed').length
+          return <li key={phase}>
+            <button className={css.link} disabled={!group.length} onClick={() => {
+              setFilter('phase:' + phase)
+              filterNode.current?.focus()
+            }}>{phase}</button> · {done}/{group.length}
+          </li>
+        })}
+      </ol>
+    </details>}
     <progress className={css.progress} aria-label={t('tasks')} max={tasks.length || 1} value={tasks.filter(task => task.status === 'completed').length} />
     {schedule && <div>{t('capacity')} {schedule.running}/{schedule.limit}</div>}
     {diagnostics && <>
@@ -203,6 +221,7 @@ function Overview({ team, t }: { team: TeamProjection; t: Translator }) {
         <option value="">{t('all')}</option>
         <option value="conflicts">{t('conflicts')}</option>
         {Object.entries(statusKeys).map(([status, label]) => <option key={status} value={status}>{t(label)}</option>)}
+        {schedule?.plan?.map(phase => <option key={phase} value={'phase:' + phase}>{t('phase')} · {phase}</option>)}
         {agents.flatMap(agent => (['creator', 'owner'] as const).map(role =>
           <option key={role + agent} value={role + ':' + agent}>{t(role)} · {agent}</option>))}
         {rows.map(row => <option key={row.id} value={row.id}>{row.resource.path}</option>)}

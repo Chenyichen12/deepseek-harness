@@ -174,14 +174,14 @@ describe('Resource overview', () => {
   it('shows occupancy, task sources and holder filters in the shared panel', () => {
     const team: TeamProjection = {
       enabled: true,
-      schedule: { status: 'running', revision: 3, running: 1, limit: 8, goal: 'Deliver the worker' },
+      schedule: { status: 'running', revision: 3, running: 1, limit: 8, goal: 'Deliver the worker', plan: ['Design', 'Verify'] },
       diagnostics: {
         ready: 0, available: 7, dependencyBlocked: 0, resourceBlocked: 1,
         hotspots: [{ resource: 'path:src' as NonNullable<TeamProjection['resources']>[number]['id'], writers: [TASK_1, TASK_2] }],
       },
       activity: [{ seq: 1, status: 'running' }],
       tasks: [
-        { ...baseTask, creatorName: 'lead' },
+        { ...baseTask, creatorName: 'lead', phase: 'Design', output: 'Interface ready' },
         { ...baseTask, id: TASK_2, subject: 'Test the worker', status: 'pending', parentTaskId: TASK_1, creatorName: 'reviewer' },
       ],
       resources: [{
@@ -193,6 +193,10 @@ describe('Resource overview', () => {
     const itemId = resourceActivities(team, t)[0]!.id
     const view = render(<TeamTaskContent {...{ itemId, useProjection: useProjectionOf(team), t } as TeamTaskContentProps} />)
     expect(view.container.textContent).toContain('Deliver the worker')
+    expect(view.container.textContent).toContain('Interface ready')
+    fireEvent.click(screen.getByRole('button', { name: 'Design' }))
+    expect(view.container.textContent).not.toContain('Test the worker')
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '' } })
     expect(view.container.textContent).toContain(t('hotspots'))
     expect(view.container.textContent).toContain(t('history'))
     expect(view.container.textContent).toContain('1/8')
