@@ -1,4 +1,5 @@
 /** Measure continuous waits on active grants using monotonic milliseconds supplied by the scheduler. */
+import { TeamError } from '../error.ts'
 import { overlaps, resourceId, targets } from '../resources.ts'
 import type { TeamGraphHold, TeamResource, TeamTaskId, TeamTaskSnapshot } from '../types.ts'
 import type { DependencyIndex } from './dependencies.ts'
@@ -7,6 +8,27 @@ import type { DependencyIndex } from './dependencies.ts'
 export interface ResourceReviewPolicy {
   minMs: number
   budgetMs: number
+}
+
+/** Schedule a check only when a real wait could qualify for a review. */
+export interface TeamHoldTrigger {
+  /** @param facts - current waits, capacity and configured thresholds in milliseconds.
+   * @returns zero for immediate review, positive integer milliseconds to wait, or undefined until the next board change.
+   */
+  delay(facts: Readonly<ResourceReviewPolicy & {
+    taskId: TeamTaskId
+    hold: TeamGraphHold
+    availableSlots: number | undefined
+    activeRequest: boolean
+  }>): number | undefined
+}
+
+/** Require both a continuous wait and the cumulative wait budget when work can advance. */
+export const defaultHoldTrigger: TeamHoldTrigger = {
+  delay({ availableSlots, activeRequest, hold, minMs, budgetMs }) {
+    if (availableSlots === 0 && !activeRequest) return
+    return Math.max(0, minMs - hold.oldestWaitMs, Math.ceil((budgetMs - hold.waiterMs) / hold.waiting))
+  },
 }
 
 interface Grant {
@@ -93,23 +115,31 @@ export class ResourceHoldTracker {
   /** Refresh observed grants and find the next instant when a notice could be due.
    * @param graph - current execution order under the board transaction.
    * @param now - monotonic integer milliseconds.
-   * @param options - known cycles and free dispatch slots. Without a slot count, assume capacity is available.
+   * @param options - cycles, free slots, deadline rule and pending reviews. Omit the slot count to assume capacity is available.
    * @returns newly actionable holds and the delay to the next decision, if any.
    */
   update(graph: DependencyIndex, now: number, options: {
     cycles?: readonly TeamTaskId[][]
     availableSlots?: number
+    trigger?: TeamHoldTrigger
+    pending?: (task: TeamTaskId, resource: TeamGraphHold['resource']) => boolean
   } = {}): { due: Review[]; delay?: number } {
     this.grants = this.sample(graph, now, options.cycles ?? graph.cycles())
     const due: Review[] = []
     let delay = Infinity
     for (const grant of this.grants.values()) {
-      if (grant.reviewed || !grant.waiting.size) continue
-      // A pending task still needs a slot. An existing worker can use a newly granted edit at full capacity.
-      if (options.availableSlots === 0 && ![...grant.waiting.keys()].some(id => graph.task(id).status === 'in_progress')) continue
+      if (!grant.waiting.size) continue
+      if (grant.reviewed && !options.pending?.(grant.task, resourceId(grant.scope))) continue
+      grant.reviewed = false
       const hold = measure(grant, now)
-      const remaining = Math.max(this.policy.minMs - hold.oldestWaitMs,
-        Math.ceil((this.policy.budgetMs - hold.waiterMs) / hold.waiting))
+      const remaining = (options.trigger ?? defaultHoldTrigger).delay({
+        ...this.policy, taskId: grant.task, hold: { ...hold }, availableSlots: options.availableSlots,
+        activeRequest: [...grant.waiting.keys()].some(id => graph.task(id).status === 'in_progress'),
+      })
+      if (remaining === undefined) continue
+      if (!Number.isSafeInteger(remaining) || remaining < 0) {
+        throw new TeamError('Return a nonnegative delay in integer milliseconds or undefined', 'TEAM_INVALID_CONFIG')
+      }
       if (remaining > 0) delay = Math.min(delay, remaining)
       else {
         grant.reviewed = true
@@ -124,7 +154,7 @@ export class ResourceHoldTracker {
    * @param graph - current board revision.
    * @param now - monotonic integer milliseconds.
    * @param resource - optional resource filter in canonical form.
-   * @returns one matching pressure record per task, ranked by total waiting time.
+   * @returns the matching grant with the highest cumulative wait for each task.
    */
   inspect(graph: DependencyIndex, now: number, resource?: TeamResource): Map<TeamTaskId, TeamGraphHold> {
     const result = new Map<TeamTaskId, TeamGraphHold>()

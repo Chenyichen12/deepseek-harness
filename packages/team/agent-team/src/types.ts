@@ -139,7 +139,7 @@ export interface TeamGraphHold {
   /** Sum of the current waiters' elapsed times, counting each task once. */
   waiterMs: number
   waiting: number
-  /** The Lead has received a notice for this episode of contention. */
+  /** The scheduler has queued a review for this episode of contention. */
   reviewed: boolean
 }
 
@@ -213,6 +213,41 @@ export interface TeamSchedule {
   revision: number
   reason?: string
 }
+
+/** Evidence for one Lead decision. Task and resource identities are local to this Team. */
+export type TeamLeadSignal =
+  | { kind: 'milestone_completed'; milestone: string }
+  | { kind: 'resource_cycle'; taskIds: TeamTaskId[] }
+  | { kind: 'write_hotspot'; resource: TeamResourceId; writers: TeamTaskId[] }
+  | { kind: 'task_failed'; taskId: TeamTaskId }
+  | { kind: 'worker_escalation'; taskId: TeamTaskId; reason: string; conflicts: TeamConflict[] }
+  | {
+    kind: 'resource_hold_review'
+    taskId: TeamTaskId
+    hold: TeamGraphHold
+    availableSlots: number
+    unlocks: number
+    minMs: number
+    budgetMs: number
+  }
+  | { kind: 'schedule_blocked'; reason: string }
+  | { kind: 'schedule_review' }
+  | { kind: 'schedule_paused'; reason?: string }
+
+/** Ordered within one live root. Withdrawn events can leave gaps in the sequence. */
+export type TeamLeadEvent = TeamLeadSignal & { sequence: number }
+
+/** A strategy recommends operations. The Lead still acts through authorized tools. */
+export interface TeamLeadAction {
+  action: string
+  tools: string[]
+}
+
+/** One decision at a time. External input leaves the Team queue intact. */
+export type TeamScheduleWaitResult = { status: TeamSchedule['status']; revision: number } & (
+  | { inputPending: false; event: TeamLeadEvent; strategy: TeamLeadAction }
+  | { inputPending: true; event?: never; strategy?: never }
+)
 
 /** Live board diagnostics shared by the Lead and the client. */
 export interface TeamDiagnostics {

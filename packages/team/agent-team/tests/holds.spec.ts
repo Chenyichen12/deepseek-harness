@@ -53,6 +53,20 @@ describe('Resource hold review', () => {
     expect(tracker.inspect(graph, 1000).get(holder.id)?.reviewed).toBe(true)
   })
 
+  it('rechecks undelivered reviews and rejects invalid delay values', () => {
+    const tracker = new ResourceHoldTracker(policy)
+    const graph = new DependencyIndex([holder, a, b])
+    const immediate = { delay: () => 0 }
+    expect(tracker.update(graph, 0, { trigger: immediate }).due).toHaveLength(1)
+    expect(tracker.update(graph, 10, { pending: () => true })).toEqual({ due: [], delay: 65 })
+    expect(tracker.update(graph, 75).due).toHaveLength(1)
+    expect(tracker.update(graph, 76, { trigger: immediate })).toEqual({ due: [] })
+    for (const ms of [-1, 0.5, Infinity]) {
+      const trigger = { delay: () => ms }
+      expect(() => tracker.update(graph, 77, { trigger, pending: () => true })).toThrow('nonnegative delay')
+    }
+  })
+
   it('requires a continuous minimum wait even with 50 consumers and rearms after demand disappears', () => {
     const tracker = new ResourceHoldTracker(policy)
     const busy = [holder, ...Array.from({ length: 50 }, (_, i) => pending('reader' + String(i), [left]))]
