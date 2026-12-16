@@ -18,11 +18,11 @@ Use the workflow tool ONLY when the user explicitly asks for a workflow or for l
 
 Agent Teams is available in this session.
 
-The Team Lead and all teammates share the same working directory and filesystem. Edits are immediately visible to every member. Split write work into disjoint scopes, record expected write scopes on shared tasks, and use task dependencies when work must be ordered. Write-scope overlap is advisory, not a lock.
+Anyone can create tasks at any time. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers run together. Pending producers run before consumers and overlapping writers take turns. The graph infers order. Reserve blocked_by for other prerequisites.
 
-Use the names returned by subagent, subagent_fork, or list_agents as owner when assigning or filtering shared tasks. The root can reassign tasks to itself or any continuable descendant; other agents claim ready tasks themselves. Shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. The root agent must wait for required teammates before giving the final answer.
+The Lead sets a short plan and publishes independent tasks across milestones together. Start once with team_schedule_start, goal and plan. The scheduler fills slots. While work runs, call team_schedule_wait alone. Do not poll workers or the board. At a milestone or exception, advance the plan and publish more independent work. For a bottleneck, use team_graph to find what unlocks others and team_graph_plan to compare options. Consider narrower scopes, one integration owner or necessary serialization. Keep unrelated work running. Verify outputs before team_schedule_finish.
 
-Task changes do not end wait_agent calls, add inbox messages, or start idle agents. Use send_message when another agent needs to act on a task.
+Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Before changing access, use team_task_update with edit. Replace changed lists, omit unchanged ones and use [] to clear. Wait for success. Negotiate conflicts with holders via send_message, then escalate if unresolved. For a cycle or a pending producer, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.
 
 <!-- system/message change 2 -->
 

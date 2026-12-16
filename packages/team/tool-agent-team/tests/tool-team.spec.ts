@@ -26,7 +26,7 @@ import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import { mountWorkingDirectoryFixture } from '../../../subagent/subagent/tests/working-directory-fixture.ts'
 import { bindSubagentActivation } from '../../../subagent/subagent/tests/manager-internals.ts'
-import TeamService, { type TeamId } from '../../agent-team/src/index.ts'
+import TeamService, { type TeamId, type TeamResourceView, type TeamGraphView } from '../../agent-team/src/index.ts'
 import * as toolTeam from '../src/index.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
@@ -43,6 +43,8 @@ function runtimeContextText(request: GenerateOptions) {
 const SIGNAL = new AbortController().signal
 const controls = ['team_schedule_finish', 'team_schedule_pause', 'team_schedule_resume', 'team_schedule_start', 'team_schedule_wait']
 const TEAM_TOOLS = [
+  'team_graph',
+  'team_graph_plan',
   'team_resource_get',
   'team_resource_list',
   'team_schedule_status',
@@ -261,6 +263,10 @@ describe('dsh-tool-team', () => {
     expect(TEAM_TOOLS.map(name => teamTool(name)?.host)).toEqual(TEAM_TOOLS.map(() => 'independent'))
     expect(teamTool('team_task_get')?.isConcurrencySafe?.({ task_id: '1' })).toBe(true)
     expect(teamTool('team_task_list')?.isConcurrencySafe?.({})).toBe(true)
+    expect(teamTool('team_graph')?.isConcurrencySafe?.({})).toBe(true)
+    const changes = [{ task_id: 'task-1', expected_revision: 1, writes: [] }]
+    expect(teamTool('team_graph_plan')?.isConcurrencySafe?.({ changes })).toBe(true)
+    expect(teamTool('team_graph_plan')?.isConcurrencySafe?.({ changes, apply: true })).toBe(false)
     for (const name of ['team_task_create', 'team_task_update']) {
       expect(teamTool(name)).toBeDefined()
       expect(teamTool(name)).not.toHaveProperty('isConcurrencySafe')
@@ -272,6 +278,7 @@ describe('dsh-tool-team', () => {
     expect(leadPrompt).toContain('Publish independent discoveries early')
     expect(leadPrompt).toContain('even at the delegation depth limit')
     expect(leadPrompt).toContain('call team_schedule_wait alone')
+    expect(leadPrompt).toContain('team_graph_plan')
     expect(renderContextSnapshot(leadAssembly)).toContain(leadIdentity(lead))
     expect((await ctx.systemPrompt.assemble()).contexts.some(context => context.name === 'team:identity')).toBe(false)
     expect(leadAssembly.tools.map(schema => schema.name)).not.toContain('spawn_teammate')
@@ -450,6 +457,97 @@ describe('dsh-tool-team', () => {
     expect(result.isError).toBe(false)
     expect(JSON.parse(text(result))).toEqual({ timedOut: false })
     expect(lead.inbox.nextStep).toHaveLength(1)
+  })
+
+  it('previews and commits a change from consuming an output to reading its current version', async () => {
+    const { ctx, lead } = await setup([])
+    const file = { kind: 'path', type: 'file', path: 'src/catalog.js' } as const
+    const reader = await ctx.agentTeams.createTask(lead, { subject: 'Review', description: 'Check exports', reads: [file] })
+    const writer = await ctx.agentTeams.createTask(lead, { subject: 'Publish', description: 'Change exports', writes: [file] })
+    const initial = await execute(ctx, lead, 'team_graph', { resource: file, limit: 1, cursor: 0 })
+    expect(JSON.parse(text(initial))).toMatchObject({
+      summary: { ready: 1 }, nextCursor: 1,
+      edges: [{ from: writer.id, to: reader.id, reason: 'produce', fromAccess: 'write', toAccess: 'read' }],
+    })
+    const reads = [{ ...file, version: 'current' }]
+    const changes = [{ task_id: reader.id, expected_revision: reader.revision, reads, description: 'Check the original exports' }]
+    const preview = await execute(ctx, lead, 'team_graph_plan', { changes })
+    expect(JSON.parse(text(preview))).toMatchObject({ applied: false, gainedReady: [reader.id], lostReady: [writer.id] })
+    const current = await execute(ctx, lead, 'team_task_get', { task_id: reader.id })
+    expect(JSON.parse(text(current))).toMatchObject({ reads: [file], resourceBlockedBy: [writer.id], revision: 1 })
+    const applied = await execute(ctx, lead, 'team_graph_plan', { changes, apply: true })
+    expect(JSON.parse(text(applied))).toEqual({ ...JSON.parse(text(preview)), applied: true })
+    const updated = await execute(ctx, lead, 'team_graph', { task_id: reader.id })
+    expect(JSON.parse(text(updated))).toMatchObject({ edges: [{ from: reader.id, to: writer.id, reason: 'current' }] })
+    const stale = await execute(ctx, lead, 'team_graph_plan', { changes, apply: true })
+    expect(stale.error?.info).toEqual({ name: 'TeamError', code: 'TEAM_TASK_STALE_REVISION' })
+    expect(ctx.agentTeams.getTask(lead, reader.id)).toMatchObject({ reads, revision: 2, ready: true })
+  })
+
+  it('lets a worker preview a new producer dependency and yield its assignment for redispatch', async () => {
+    const { ctx, lead } = await setup(['hang'])
+    const childActivation = await spawn(ctx, lead, 'worker', 'wait')
+    const worker = await waitRunning(ctx, childActivation.childId)
+    const file = { kind: 'path', type: 'file', path: 'generated.js' } as const
+    const writer = await ctx.agentTeams.createTask(worker, { subject: 'Compile', description: 'Generate code', writes: [file] })
+    const task = await ctx.agentTeams.createTask(worker, { subject: 'Test', description: 'Check generated code' })
+    await ctx.agentTeams.updateTask(worker, { taskId: task.id, expectedRevision: task.revision, action: 'claim' })
+    const changes = [{ task_id: task.id, expected_revision: 2, reads: [file] }]
+    const preview = await execute(ctx, worker, 'team_graph_plan', { changes })
+    expect(JSON.parse(text(preview))).toMatchObject({ applied: false, after: { ready: 1 } })
+    const denied = await execute(ctx, worker, 'team_graph_plan', { changes, apply: true })
+    expect(denied.error?.info).toEqual({ name: 'TeamError', code: 'TEAM_LEAD_REQUIRED' })
+    const yielded = await execute(ctx, worker, 'team_task_update', {
+      ...changes[0], action: 'yield', output: 'Resume tests once the code generator completes.',
+    })
+    expect(JSON.parse(text(yielded))).toMatchObject({ status: 'pending', revision: 3, resourceBlockedBy: [writer.id] })
+    await childActivation.dispose()
+    await waitNoAgent(ctx, childActivation.childId)
+  })
+
+  it('accepts version selection only on reads', async () => {
+    const { ctx, lead } = await setup([])
+    const file = { kind: 'path', type: 'file', path: 'catalog.js', version: 'current' }
+    const args = { subject: 'Review', description: 'Check exports' }
+    const rejected = await execute(ctx, lead, 'team_task_create', { ...args, reads: [], writes: [file] })
+    expect(rejected.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
+    const created = await execute(ctx, lead, 'team_task_create', { ...args, reads: [file], writes: [] })
+    expect(JSON.parse(text(created))).toMatchObject({ reads: [file] })
+    const listed = await execute(ctx, lead, 'team_resource_get', { id: 'path:catalog.js' })
+    expect((JSON.parse(text(listed)) as TeamResourceView).resource).not.toHaveProperty('version')
+  })
+
+  it('reports shared access, denied upgrades and the release of the last reader through graph tools', async () => {
+    const { ctx, lead } = await setup(['hang'])
+    const activation = await spawn(ctx, lead, 'worker', 'wait')
+    const worker = await waitRunning(ctx, activation.childId)
+    const resource = { kind: 'path', type: 'file', path: 'shared.js' } as const
+    const graph = async () => JSON.parse(text(await execute(ctx, lead, 'team_graph', { resource }))) as TeamGraphView
+    const claim = async (caller: Agent, subject: string) => {
+      const task = await ctx.agentTeams.createTask(caller, { subject, description: subject })
+      await ctx.agentTeams.updateTask(caller, { action: 'claim', taskId: task.id, expectedRevision: 1 })
+      const edit = { task_id: task.id, action: 'edit', expected_revision: 2, reads: [resource] }
+      const added = await execute(ctx, caller, 'team_task_update', edit)
+      expect(JSON.parse(text(added))).toMatchObject({ revision: 3, reads: [resource] })
+      return { task_id: task.id, action: 'edit', expected_revision: 3 }
+    }
+    const first = await claim(lead, 'Review')
+    const second = await claim(worker, 'Check exports')
+    expect(await graph()).toMatchObject({ edges: [], tasks: [{ access: 'read' }, { access: 'read' }] })
+    const upgrade = { ...second, reads: [], writes: [resource] }
+    const denied = await execute(ctx, worker, 'team_task_update', upgrade)
+    expect(denied.error?.info).toEqual({ name: 'TeamError', code: 'TEAM_RESOURCE_CONFLICT' })
+    expect(await graph()).toMatchObject({
+      tasks: [{ access: 'read' }, { access: 'read', request: 'write', revision: 3 }],
+      edges: [{ from: first.task_id, to: second.task_id, reason: 'request' }],
+    })
+    await execute(ctx, lead, 'team_task_update', { ...first, reads: [] })
+    expect(await graph()).toMatchObject({ edges: [], tasks: [{ id: second.task_id, access: 'read' }] })
+    const granted = await execute(ctx, worker, 'team_task_update', upgrade)
+    expect(JSON.parse(text(granted))).toMatchObject({ writes: [resource], revision: 4 })
+    expect(await graph()).toMatchObject({ edges: [], tasks: [{ access: 'write' }] })
+    await activation.dispose()
+    await waitNoAgent(ctx, activation.childId)
   })
 
   it('adapts task CAS operations and waits to canonical JSON', async () => {
@@ -1116,6 +1214,8 @@ describe('dsh-tool-team', () => {
     const { ctx } = await setup([])
     // An Agent-less direct batch resolves the unscoped view, which lists every Team tool.
     const validArguments: Record<string, object> = {
+      team_graph: {},
+      team_graph_plan: { changes: [{ task_id: 'task-1', expected_revision: 1, writes: [] }] },
       team_resource_get: { id: 'path:src' },
       team_resource_list: {},
       team_schedule_status: {},
@@ -1162,9 +1262,9 @@ describe('Lead-driven automatic work', () => {
     try {
       for (let index = 0; index < size; index++) {
         await board.createTask(lead, {
-          subject: 'Work ' + index, description: 'Complete independent work',
+          subject: 'Work ' + String(index), description: 'Complete independent work',
           reads: [{ kind: 'path', type: 'file', path: 'shared' }],
-          writes: [{ kind: 'path', type: 'file', path: 'output-' + (index % 16) }],
+          writes: [{ kind: 'path', type: 'file', path: 'output-' + String(index % 16) }],
         })
       }
       expect((await execute(ctx, lead, 'team_schedule_start', {})).isError).toBe(false)

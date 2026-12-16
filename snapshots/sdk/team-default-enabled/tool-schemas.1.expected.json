@@ -698,6 +698,161 @@
       }
     },
     {
+      "name": "team_graph",
+      "description": "Inspect board totals and a page of tasks and ordering edges. Edges point from prerequisite to dependent. Tasks sharing a cycle label must be replanned.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "description": "Focus on this task. Omit when filtering by resource."
+          },
+          "resource": {
+            "type": "object",
+            "description": "Focus on overlapping scopes.",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "path"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "file",
+                  "directory"
+                ]
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "type",
+              "path"
+            ]
+          },
+          "cursor": {
+            "type": "integer",
+            "description": "Resume at nextCursor."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "1 to 100 rows per list. Defaults to 50."
+          }
+        }
+      }
+    },
+    {
+      "name": "team_graph_plan",
+      "description": "Compare readiness and cycles before and after proposed task changes. Preview treats changed active tasks as requeued without changing their grants.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "changes": {
+            "type": "array",
+            "description": "Replace supplied fields. Omit unchanged fields.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "task_id": {
+                  "type": "string"
+                },
+                "expected_revision": {
+                  "type": "integer"
+                },
+                "reads": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "path"
+                        ]
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "file",
+                          "directory"
+                        ]
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "version": {
+                        "type": "string",
+                        "description": "Read before pending writes. Omit to consume planned output.",
+                        "enum": [
+                          "current"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "type",
+                      "path"
+                    ]
+                  }
+                },
+                "writes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "path"
+                        ]
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "file",
+                          "directory"
+                        ]
+                      },
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "type",
+                      "path"
+                    ]
+                  }
+                },
+                "description": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "task_id",
+                "expected_revision"
+              ]
+            }
+          },
+          "apply": {
+            "type": "boolean",
+            "description": "Defaults to preview. Only the Lead may apply changes to pending tasks."
+          }
+        },
+        "required": [
+          "changes"
+        ]
+      }
+    },
+    {
       "name": "team_resource_get",
       "description": "Inspect a resource by its shared board id.",
       "parameters": {
@@ -786,6 +941,13 @@
                 },
                 "path": {
                   "type": "string"
+                },
+                "version": {
+                  "type": "string",
+                  "description": "Read before pending writes. Omit to consume planned output.",
+                  "enum": [
+                    "current"
+                  ]
                 }
               },
               "required": [
@@ -910,11 +1072,12 @@
           },
           "action": {
             "type": "string",
-            "description": "Task transition to apply.",
+            "description": "Yield after stopping safely to requeue with revised scopes. Adding unmet prerequisites also requeues active work.",
             "enum": [
               "claim",
               "release",
               "edit",
+              "yield",
               "set_dependencies",
               "escalate",
               "complete",
@@ -933,7 +1096,7 @@
           },
           "output": {
             "type": "string",
-            "description": "Result or handoff for edit, set_dependencies or complete."
+            "description": "Result or handoff for edit, yield, set_dependencies or complete."
           },
           "phase": {
             "type": "string",
@@ -967,6 +1130,13 @@
                 },
                 "path": {
                   "type": "string"
+                },
+                "version": {
+                  "type": "string",
+                  "description": "Read before pending writes. Omit to consume planned output.",
+                  "enum": [
+                    "current"
+                  ]
                 }
               },
               "required": [

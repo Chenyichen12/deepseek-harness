@@ -27,11 +27,11 @@ const REMOVED_CONFIG_KEYS = ['interrupt', 'freshProvider', 'forkProvider'] as co
 /** Model-facing collaboration guidance shared by Lead and teammates. */
 const TEAM_POLICY = `Agent Teams is available in this session.
 
-Every member may create tasks, including while work is running. Check the board for duplicates. Declare reads and writes as workspace-relative files or directories, using [] for none. Keep writes narrow. Use blocked_by only for actual prerequisites. A parent_task_id records where the work came from and does not block execution. Reads can run together. Overlapping writes exclude other access. Before accessing new resources, edit your declarations and wait for success. On conflict use send_message to coordinate with holders. Stop safely and release before waiting in a cycle, then inform the Lead.
+Anyone can create tasks at any time. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers run together. Pending producers run before consumers and overlapping writers take turns. The graph infers order. Reserve blocked_by for other prerequisites.
 
-Lead: set a short plan with measurable milestones. Publish independent work across stages together with team_task_create. Set phase to a matching milestone, and only use blocked_by for true prerequisites. Start once with team_schedule_start, goal and plan. The scheduler fills slots automatically. While work proceeds, call team_schedule_wait alone. Do not poll workers or the board. On a milestone, failure, escalation, hotspot or user input, inspect affected tasks and advance or revise the plan. Use team_schedule_resume with a revised plan when needed. Keep unrelated work moving. Delegate any newly independent implementation, investigation, tests and reviews. Retire obsolete work safely with its owners. Let ordinary queues drain. For reported hotspots, choose a response that fits the work, such as narrower scopes, an integration owner, or preserving necessary serialization. Verify outputs at review and call team_schedule_finish with the reviewed revision. New work invalidates review.
+The Lead sets a short plan and publishes independent tasks across milestones together. Start once with team_schedule_start, goal and plan. The scheduler fills slots. While work runs, call team_schedule_wait alone. Do not poll workers or the board. At a milestone or exception, advance the plan and publish more independent work. For a bottleneck, use team_graph to find what unlocks others and team_graph_plan to compare options. Consider narrower scopes, one integration owner or necessary serialization. Keep unrelated work running. Verify outputs before team_schedule_finish.
 
-Workers: read your assignment with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own part. Release unused grants promptly. Coordinate handoffs with send_message. Do not hold resources while waiting for work that needs them. Use team_task_update to record output and complete with the latest revision. Before adding unmet prerequisites with set_dependencies, stop safely and save a handoff in output. This releases the assignment for redispatch, so stop working on it. For denied access changes, negotiate with holders first. If unresolved, use escalate with a description of what you tried. The board records routine progress. Message the Lead only when a decision is needed.`
+Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Before changing access, use team_task_update with edit. Replace changed lists, omit unchanged ones and use [] to clear. Wait for success. Negotiate conflicts with holders via send_message, then escalate if unresolved. For a cycle or a pending producer, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.`
 
 const RESOURCE = {
   type: 'object', additionalProperties: false,
@@ -42,7 +42,22 @@ const RESOURCE = {
   },
 } as const
 const DECLARATIONS = { type: 'array', items: RESOURCE } as const
+const READS = {
+  type: 'array', items: { ...RESOURCE, properties: {
+    ...RESOURCE.properties,
+    version: { type: 'string', enum: ['current'], description: 'Read before pending writes. Omit to consume planned output.' },
+  } },
+} as const
 const IDS = { type: 'array', required: true, items: { type: 'string' } } as const
+const STATUS = { type: 'string', required: true, enum: ['pending', 'dispatching', 'failed', 'in_progress', 'completed', 'deleted'] } as const
+const COUNT = { type: 'integer', required: true } as const
+const GRAPH_ACCESS = { type: 'string', enum: ['read', 'current', 'write'] } as const
+const GRAPH_SUMMARY = {
+  type: 'object', required: true, additionalProperties: false, properties: {
+    pending: COUNT, running: COUNT, ready: COUNT, resourceBlocked: COUNT,
+    dependencyBlocked: COUNT, cycles: COUNT, hotspots: COUNT,
+  },
+} as const
 const RESOURCE_VIEW = {
   type: 'object', additionalProperties: false,
   properties: {
@@ -60,12 +75,13 @@ const TASK_VIEW_SCHEMA = {
     revision: { type: 'integer', required: true },
     subject: { type: 'string', required: true },
     description: { type: 'string', required: true },
-    status: { type: 'string', required: true, enum: ['pending', 'dispatching', 'failed', 'in_progress', 'completed', 'deleted'] },
+    status: STATUS,
     owner: { type: 'string' },
     blockedBy: { type: 'array', required: true, items: { type: 'string' } },
+    resourceBlockedBy: { type: 'array', items: { type: 'string' } },
     output: { type: 'string' }, phase: { type: 'string' },
     creatorName: { type: 'string' }, parentTaskId: { type: 'string' },
-    reads: DECLARATIONS, writes: DECLARATIONS,
+    reads: READS, writes: DECLARATIONS,
     conflicts: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
       resource: { type: 'string', required: true }, taskId: { type: 'string', required: true },
       owner: { type: 'string', required: true }, access: { type: 'string', required: true },
@@ -107,7 +123,10 @@ type NamedTaskView = Omit<TeamTaskView, 'ownerId' | 'ownerName'> & { readonly ow
 
 /** Names of the Team tools added for Agents in Team mode. */
 const CONTROLS = ['start', 'pause', 'resume', 'finish'] as const
-const TEAM_TOOL_NAMES: readonly string[] = ['team_resource_list', 'team_resource_get', 'team_schedule_status', 'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']
+const TEAM_TOOL_NAMES: readonly string[] = [
+  'team_graph', 'team_graph_plan', 'team_resource_list', 'team_resource_get', 'team_schedule_status',
+  'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',
+]
 
 /** Recover the caller of a Team tool; only an Agent-less direct batch lacks one. */
 function callingAgent(agent: Agent | undefined, toolName: string): Agent {
@@ -162,6 +181,66 @@ export function apply(ctx: Context, config: Config = {}): void {
     text: ({ agent }) => enabled(agent) ? TEAM_POLICY : '',
   })
   ctx.effect(() => tools.register(defineTool({
+    name: 'team_graph', host: 'independent',
+    description: 'Inspect board totals and a page of tasks and ordering edges. Edges point from prerequisite to dependent. Tasks sharing a cycle label must be replanned.',
+    parameters: {
+      task_id: { type: 'string', description: 'Focus on this task. Omit when filtering by resource.' },
+      resource: { ...RESOURCE, description: 'Focus on overlapping scopes.' },
+      cursor: { type: 'integer', description: 'Resume at nextCursor.' },
+      limit: { type: 'integer', description: '1 to 100 rows per list. Defaults to 50.' },
+    },
+    output: jsonOutput({ type: 'object', additionalProperties: false, properties: {
+      summary: GRAPH_SUMMARY,
+      tasks: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
+        id: { type: 'string', required: true }, revision: COUNT, status: STATUS, owner: { type: 'string' },
+        ready: { type: 'boolean', required: true }, blockers: COUNT, dependents: COUNT, unlocks: COUNT,
+        cycle: { type: 'string' }, access: GRAPH_ACCESS, request: GRAPH_ACCESS,
+      } } },
+      edges: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
+        from: { type: 'string', required: true }, to: { type: 'string', required: true },
+        reason: { type: 'string', required: true, enum: ['produce', 'current', 'serialize', 'hold', 'request', 'explicit'] },
+        resource: { type: 'string' }, fromAccess: { type: 'string', enum: ['read', 'write'] },
+        toAccess: { type: 'string', enum: ['read', 'write'] },
+      } } },
+      nextCursor: { type: 'integer' },
+    } }),
+    isConcurrencySafe: () => true,
+    execute({ task_id, resource, cursor, limit }, exec) {
+      return Promise.resolve(ctx.agentTeams.graph(callingAgent(exec.agent, 'team_graph'), {
+        ...(task_id !== undefined && { taskId: brandString<TeamTaskId>(task_id) }),
+        ...(resource !== undefined && { resource }),
+        ...(cursor !== undefined && { cursor }),
+        ...(limit !== undefined && { limit }),
+      }))
+    },
+  })), 'tool-agent-team.team_graph')
+  ctx.effect(() => tools.register(defineTool({
+    name: 'team_graph_plan', host: 'independent',
+    description: 'Compare readiness and cycles before and after proposed task changes. Preview treats changed active tasks as requeued without changing their grants.',
+    parameters: {
+      changes: { type: 'array', required: true, description: 'Replace supplied fields. Omit unchanged fields.', items: {
+        type: 'object', additionalProperties: false, properties: {
+          task_id: { type: 'string', required: true }, expected_revision: COUNT,
+          reads: READS, writes: DECLARATIONS, description: { type: 'string' },
+        },
+      } },
+      apply: { type: 'boolean', description: 'Defaults to preview. Only the Lead may apply changes to pending tasks.' },
+    },
+    output: jsonOutput({ type: 'object', additionalProperties: false, properties: {
+      applied: { type: 'boolean', required: true }, before: GRAPH_SUMMARY, after: GRAPH_SUMMARY,
+      gainedReady: IDS, lostReady: IDS, cyclicTasks: IDS,
+    } }),
+    isConcurrencySafe: args => !args.apply,
+    async execute({ changes, apply }, exec) {
+      return ctx.agentTeams.planGraph(callingAgent(exec.agent, 'team_graph_plan'), {
+        changes: changes.map(({ task_id, expected_revision, ...fields }) => ({
+          taskId: brandString<TeamTaskId>(task_id), expectedRevision: expected_revision, ...fields,
+        })),
+        ...(apply !== undefined && { apply }),
+      }, exec.signal)
+    },
+  })), 'tool-agent-team.team_graph_plan')
+  ctx.effect(() => tools.register(defineTool({
     name: 'team_task_create',
     host: 'independent',
     description: 'Create one unowned pending task on the shared Team task board.',
@@ -170,7 +249,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       description: { type: 'string', required: true, description: 'Complete task details and acceptance criteria.' },
       phase: { type: 'string', description: 'Optional plan milestone. Does not block dispatch.' },
       blocked_by: { type: 'array', items: { type: 'string' }, description: 'Task ids that must complete first.' },
-      reads: { ...DECLARATIONS, required: true },
+      reads: { ...READS, required: true },
       writes: { ...DECLARATIONS, required: true },
       parent_task_id: { type: 'string', description: 'Optional source task. Does not imply execution order.' },
     },
@@ -258,15 +337,15 @@ export function apply(ctx: Context, config: Config = {}): void {
       action: {
         type: 'string',
         required: true,
-        enum: ['claim', 'release', 'edit', 'set_dependencies', 'escalate', 'complete', 'reopen', 'reassign', 'delete'],
-        description: 'Task transition to apply.',
+        enum: ['claim', 'release', 'edit', 'yield', 'set_dependencies', 'escalate', 'complete', 'reopen', 'reassign', 'delete'],
+        description: 'Yield after stopping safely to requeue with revised scopes. Adding unmet prerequisites also requeues active work.',
       },
       subject: { type: 'string', description: 'Replacement title for edit.' },
       description: { type: 'string', description: 'Replacement details for edit or required reason for escalate.' },
-      output: { type: 'string', description: 'Result or handoff for edit, set_dependencies or complete.' },
+      output: { type: 'string', description: 'Result or handoff for edit, yield, set_dependencies or complete.' },
       phase: { type: 'string', description: 'Optional plan milestone. Does not block dispatch.' },
       blocked_by: { type: 'array', items: { type: 'string' }, description: 'Complete blocker list for set_dependencies.' },
-      reads: DECLARATIONS, writes: DECLARATIONS,
+      reads: READS, writes: DECLARATIONS,
       owner: { type: 'string', description: 'Agent name of the root or any continuable descendant for root-only reassign; omit to unassign.' },
     },
     output: jsonOutput(TASK_VIEW_SCHEMA),
@@ -336,12 +415,14 @@ export function apply(ctx: Context, config: Config = {}): void {
       resources: { type: 'array', required: true, items: RESOURCE_VIEW }, nextCursor: { type: 'integer' },
     } }),
     isConcurrencySafe: () => true,
-    async execute({ cursor = 0, limit = 50 }, exec) {
+    execute({ cursor = 0, limit = 50 }, exec) {
       if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
         throw new ToolArgsError(['Use a nonnegative cursor and a limit from 1 to 100'])
       }
       const rows = ctx.agentTeams.listResources(callingAgent(exec.agent, 'team_resource_list'))
-      return { resources: rows.slice(cursor, cursor + limit), ...(cursor + limit < rows.length && { nextCursor: cursor + limit }) }
+      return Promise.resolve({
+        resources: rows.slice(cursor, cursor + limit), ...(cursor + limit < rows.length && { nextCursor: cursor + limit }),
+      })
     },
   })), 'tool-agent-team.team_resource_list')
   ctx.effect(() => tools.register(defineTool({
@@ -349,10 +430,10 @@ export function apply(ctx: Context, config: Config = {}): void {
     parameters: { id: { type: 'string', required: true } },
     output: jsonOutput(RESOURCE_VIEW),
     isConcurrencySafe: () => true,
-    async execute(args, exec) {
+    execute(args, exec) {
       const row = ctx.agentTeams.listResources(callingAgent(exec.agent, 'team_resource_get')).find(r => r.id === args.id)
       if (!row) throw new ToolArgsError(['Unknown resource id. Check team_resource_list.'])
-      return row
+      return Promise.resolve(row)
     },
   })), 'tool-agent-team.team_resource_get')
   // Including after registration lets a name conflict fail this plugin at load.

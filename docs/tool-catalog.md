@@ -48,7 +48,7 @@ This table connects model-visible tool names to the plugin package and service s
 | `@deepseek-ai/dsh-tool-subagent` | `list_subagent_models`, `subagent` | `ctx.tools`, `ctx.subagents`, `ctx.systemPrompt`, `ctx.sessionProjections`, `ctx.llm for model discovery and selected-route validation` | `tool/call`, `tool/result`, `child session events through the chosen provider` | `subagent`, `subagent_fork` | The load-time `toolName` selects the delegation name (default `subagent`); `modelSelection` adds optional route fields. `modelDiscovery` defaults off and registers shared discovery on one instance per scope. Web and Desktop presets enable spawn discovery and route fields and leave `subagent_fork` route fields disabled. The Host settings service records authorization for each new top-level Session; child Sessions inherit it. Without a recorded policy, discovery and explicit selection permit only the current parent route. Every delegation returns the child's name promptly; local children accept follow-ups, while external backends report their single execution automatically. |
 | `@deepseek-ai/dsh-tool-subagent-control` | `interrupt_agent`, `list_agents`, `send_message`, `wait_agent` | `ctx.tools`, `ctx.subagents`, `ctx.agents` | `tool/call`, `tool/result`, `child session events through ctx.subagents` | - | The shared control tools discover and contact agents in the subagent tree, interrupt owned descendants, and wait for input in the caller’s inbox. Provider-bound `tool-subagent` instances supply delegation tools. |
 | `@deepseek-ai/dsh-tool-jobs` | `job_kill`, `job_list`, `job_output` | `ctx.tools`, `ctx.jobs`, `ctx.systemPrompt` | `tool/call`, `tool/result`, `user/message via agent.inject() for background completion notices` | - | The kind-agnostic background-job controller: background bash commands and PTY sends are read, listed, and killed through the same three tools. Loading the plugin attaches the controller that arms producers' `ctx.jobs.start()`. |
-| `@deepseek-ai/dsh-tool-agent-team` | `team_resource_get`, `team_resource_list`, `team_schedule_finish`, `team_schedule_pause`, `team_schedule_resume`, `team_schedule_start`, `team_schedule_status`, `team_schedule_wait`, `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update` | `ctx.tools`, `ctx.systemPrompt`, `ctx.agentTeams`, `ctx.subagents`, `an exact live Team member Agent` | `tool/call`, `team/task`, `team/schedule`, `team/resource-wait`, `tool/result` | - | Task, resource and scheduling tools share the subagent tree’s root Session. Enabling Team mode on the root Session adds task-board guidance alongside standard subagent delegation and control tools. Standard subagent controls provide required identity independently of Team mode; their result report instruction appears only while Team mode is off. |
+| `@deepseek-ai/dsh-tool-agent-team` | `team_graph`, `team_graph_plan`, `team_resource_get`, `team_resource_list`, `team_schedule_finish`, `team_schedule_pause`, `team_schedule_resume`, `team_schedule_start`, `team_schedule_status`, `team_schedule_wait`, `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update` | `ctx.tools`, `ctx.systemPrompt`, `ctx.agentTeams`, `ctx.subagents`, `an exact live Team member Agent` | `tool/call`, `team/task`, `team/schedule`, `team/resource-wait`, `tool/result` | - | Task, resource and scheduling tools share the subagent tree’s root Session. Enabling Team mode on the root Session adds task-board guidance alongside standard subagent delegation and control tools. Standard subagent controls provide required identity independently of Team mode; their result report instruction appears only while Team mode is off. |
 | `@deepseek-ai/dsh-tool-todo` | `todo_write` | `ctx.tools`, `owning Agent session` | `tool/call`, `todo/write`, `tool/result` | - | todo_write is session-owned state; UIs render the latest todo/write event as a checklist. `allowParallelInProgress` is required with no default, so the catalog states its choice: `true`, whose description invites several `in_progress` items. A deployment choosing `false` receives the same tool with a description asking for exactly one active task. |
 | `@deepseek-ai/dsh-experimental-tool-worktree` | `enter_worktree`, `exit_worktree` | `ctx.tools`, `ctx.worktrees`, `a calling Agent` | `tool/call`, `Git branch and checkout`, `workspace-root/change`, `tool/result` | - | Enabled through the Change requests & worktrees bundle on Web and Desktop; other profiles can select the standalone bundle. `enter_worktree` moves the Session into the worktree a name selects in the pool of the checkout it works in, creating a new branch and checkout from a pinned local commit under existing write permissions when none has that name. `exit_worktree` returns the Session to the checkout it came from; the branch and checkout remain. |
 | `@deepseek-ai/dsh-tool-workflow` | `workflow` | `ctx.tools`, `ctx.workflowEngine`, `ctx.systemPrompt`, `a calling Agent (exec.agent parents the script children)` | `tool/call`, `tool/result` | - | - |
@@ -2734,6 +2734,171 @@ The kind-agnostic background-job controller: background bash commands and PTY se
 
 ## `@deepseek-ai/dsh-tool-agent-team`
 
+### `team_graph`
+
+Inspect board totals and a page of tasks and ordering edges. Edges point from prerequisite to dependent. Tasks sharing a cycle label must be replanned.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "description": "Focus on this task. Omit when filtering by resource."
+    },
+    "resource": {
+      "type": "object",
+      "description": "Focus on overlapping scopes.",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "path"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "file",
+            "directory"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "type",
+        "path"
+      ]
+    },
+    "cursor": {
+      "type": "integer",
+      "description": "Resume at nextCursor."
+    },
+    "limit": {
+      "type": "integer",
+      "description": "1 to 100 rows per list. Defaults to 50."
+    }
+  }
+}
+```
+
+Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-agent-team/src/index.ts)
+
+### `team_graph_plan`
+
+Compare readiness and cycles before and after proposed task changes. Preview treats changed active tasks as requeued without changing their grants.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "changes": {
+      "type": "array",
+      "description": "Replace supplied fields. Omit unchanged fields.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "path"
+                  ]
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "file",
+                    "directory"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string",
+                  "description": "Read before pending writes. Omit to consume planned output.",
+                  "enum": [
+                    "current"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "type",
+                "path"
+              ]
+            }
+          },
+          "writes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "path"
+                  ]
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "file",
+                    "directory"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "type",
+                "path"
+              ]
+            }
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "expected_revision"
+        ]
+      }
+    },
+    "apply": {
+      "type": "boolean",
+      "description": "Defaults to preview. Only the Lead may apply changes to pending tasks."
+    }
+  },
+  "required": [
+    "changes"
+  ]
+}
+```
+
+Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-agent-team/src/index.ts)
+
 ### `team_resource_get`
 
 Inspect a resource by its shared board id.
@@ -2943,6 +3108,13 @@ Create one unowned pending task on the shared Team task board.
           },
           "path": {
             "type": "string"
+          },
+          "version": {
+            "type": "string",
+            "description": "Read before pending writes. Omit to consume planned output.",
+            "enum": [
+              "current"
+            ]
           }
         },
         "required": [
@@ -3082,11 +3254,12 @@ Compare-and-set a shared task action using the latest revision from team_task_ge
     },
     "action": {
       "type": "string",
-      "description": "Task transition to apply.",
+      "description": "Yield after stopping safely to requeue with revised scopes. Adding unmet prerequisites also requeues active work.",
       "enum": [
         "claim",
         "release",
         "edit",
+        "yield",
         "set_dependencies",
         "escalate",
         "complete",
@@ -3105,7 +3278,7 @@ Compare-and-set a shared task action using the latest revision from team_task_ge
     },
     "output": {
       "type": "string",
-      "description": "Result or handoff for edit, set_dependencies or complete."
+      "description": "Result or handoff for edit, yield, set_dependencies or complete."
     },
     "phase": {
       "type": "string",
@@ -3139,6 +3312,13 @@ Compare-and-set a shared task action using the latest revision from team_task_ge
           },
           "path": {
             "type": "string"
+          },
+          "version": {
+            "type": "string",
+            "description": "Read before pending writes. Omit to consume planned output.",
+            "enum": [
+              "current"
+            ]
           }
         },
         "required": [

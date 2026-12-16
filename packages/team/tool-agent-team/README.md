@@ -56,7 +56,11 @@ The task tools complement the ordinary subagent controls:
 
 Task `owner` arguments accept the names that `list_agents` shows: `lead`, a full name such as `reviewer/checker`, or a Session id. Task results report `owner` as that name, or as the Session id when the owner has no name; `unowned: true` filters tasks without an owner, while `unowned: false` selects assigned tasks. The `owner` and `unowned` filters cannot be combined. The Team service authorizes `ownerId` Session ids and saves the full name in `ownerName` at assignment. The root may reassign to itself or any reachable continuable descendant; historical roster records grant no authority. Other agents claim ready tasks themselves. Updates enforce ownership and revision checks.
 
-Pass `reads` and `writes` on creation. Each item looks like `{"kind":"path","type":"file","path":"src/index.ts"}`. Use `directory` for a subtree and empty arrays for no access. Omit an array on edit to preserve it. Set `parent_task_id` for split work. Members inspect `team_resource_list`, `team_resource_get` and `team_schedule_status`. The Lead controls dispatch using `team_schedule_start`, `team_schedule_pause`, `team_schedule_resume` and `team_schedule_finish`.
+Pass `reads` and `writes` on creation. Each item looks like `{"kind":"path","type":"file","path":"src/index.ts"}`. Use `directory` for a subtree. Shared reads can run together. A read normally consumes planned output. Add `"version":"current"` to a read when it must precede pending writes. The graph derives these prerequisites in `resourceBlockedBy`. Use `blocked_by` for additional ordering and `parent_task_id` to record the source of a subtask.
+
+Use `team_task_update` with `edit` to replace a list, omit it to preserve it or pass `[]` to clear it. Wait for success before accessing new resources. If work must wait for a pending producer, stop safely and use `yield` with the revised lists and handoff in `output`. This releases the assignment for redispatch.
+
+Use `team_graph` to trace prerequisites by task or overlapping resource. For example, to split two directory writes into separate file writes, pass the two task ids, expected revisions and replacement write lists in `team_graph_plan.changes`. Compare `gainedReady`, `lostReady` and `cyclicTasks`. Preview treats changed active tasks as requeued. Only the Lead can commit changes with `apply: true`, and only for pending tasks.
 
 ### What success and failure look like
 
@@ -125,11 +129,11 @@ Every Team member's system prompt carries one `team:policy` section; the Lead an
 ```markdown
 Agent Teams is available in this session.
 
-Every member may create tasks, including while work is running. Check the board for duplicates. Declare reads and writes as workspace-relative files or directories, using [] for none. Keep writes narrow. Use blocked_by only for actual prerequisites. A parent_task_id records where the work came from and does not block execution. Reads can run together. Overlapping writes exclude other access. Before accessing new resources, edit your declarations and wait for success. On conflict use send_message to coordinate with holders. Stop safely and release before waiting in a cycle, then inform the Lead.
+Anyone can create tasks at any time. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers run together. Pending producers run before consumers and overlapping writers take turns. The graph infers order. Reserve blocked_by for other prerequisites.
 
-Lead: set a short plan with measurable milestones. Publish independent work across stages together with team_task_create. Set phase to a matching milestone, and only use blocked_by for true prerequisites. Start once with team_schedule_start, goal and plan. The scheduler fills slots automatically. While work proceeds, call team_schedule_wait alone. Do not poll workers or the board. On a milestone, failure, escalation, hotspot or user input, inspect affected tasks and advance or revise the plan. Use team_schedule_resume with a revised plan when needed. Keep unrelated work moving. Delegate any newly independent implementation, investigation, tests and reviews. Retire obsolete work safely with its owners. Let ordinary queues drain. For reported hotspots, choose a response that fits the work, such as narrower scopes, an integration owner, or preserving necessary serialization. Verify outputs at review and call team_schedule_finish with the reviewed revision. New work invalidates review.
+The Lead sets a short plan and publishes independent tasks across milestones together. Start once with team_schedule_start, goal and plan. The scheduler fills slots. While work runs, call team_schedule_wait alone. Do not poll workers or the board. At a milestone or exception, advance the plan and publish more independent work. For a bottleneck, use team_graph to find what unlocks others and team_graph_plan to compare options. Consider narrower scopes, one integration owner or necessary serialization. Keep unrelated work running. Verify outputs before team_schedule_finish.
 
-Workers: read your assignment with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own part. Release unused grants promptly. Coordinate handoffs with send_message. Do not hold resources while waiting for work that needs them. Use team_task_update to record output and complete with the latest revision. Before adding unmet prerequisites with set_dependencies, stop safely and save a handoff in output. This releases the assignment for redispatch, so stop working on it. For denied access changes, negotiate with holders first. If unresolved, use escalate with a description of what you tried. The board records routine progress. Message the Lead only when a decision is needed.
+Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Before changing access, use team_task_update with edit. Replace changed lists, omit unchanged ones and use [] to clear. Wait for success. Negotiate conflicts with holders via send_message, then escalate if unresolved. For a cycle or a pending producer, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.
 ```
 
 #### Token effect
@@ -144,7 +148,7 @@ The text is identical for the Lead and every descendant and does not change whil
 
 #### What the model sees
 
-Every member receives task and resource schemas in the [generated tool catalog](../../../docs/tool-catalog.md#deepseek-aidsh-tool-agent-team). Results are compact JSON task views or pages. Root-only reassignment is enforced at execution, not through different schemas.
+Members share task, resource and graph schemas in the [generated tool catalog](../../../docs/tool-catalog.md#deepseek-aidsh-tool-agent-team). The service checks authority when a member tries to commit a plan or reassign a task.
 
 #### Token effect
 
@@ -152,7 +156,7 @@ The schemas are a fixed cost per request. Tool results add compact JSON; `team_t
 
 #### KV Cache effect
 
-The schemas are identical for the Lead and every descendant, including `subagent_fork` children, so a fork's tool list matches its parent's request prefix. Tool results append after the reusable prefix. Loading or unloading the plugin changes every member's tool list and invalidates their cached prefixes.
+The Lead also receives dispatch controls, so its tool list differs from a worker’s. Tool results append after the reusable prefix. Loading or unloading the plugin changes every member's tool list and invalidates their cached prefixes.
 
 ## Known Limitations and Deferred Work
 

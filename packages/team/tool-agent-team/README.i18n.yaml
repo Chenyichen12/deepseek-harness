@@ -24,8 +24,8 @@
   en: ef59c1e6be24bb1f
   zh: bcfeb501de8fa2c7
 /deepseek-ai-dsh-tool-agent-team/use-this-package/what-the-model-can-do:
-  en: 4f1fe5c659ae831b
-  zh: aad9c340603a4a7f
+  en: a2e6a88b37367d16
+  zh: ec83ed56091647c1
 /deepseek-ai-dsh-tool-agent-team/use-this-package/what-success-and-failure-look-like:
   en: bf1eb0e693610f5b
   zh: 2b29e5cf63623909
@@ -69,14 +69,14 @@
   en: d6918434714cf05a
   zh: eef799d16e0c8f4b
 /deepseek-ai-dsh-tool-agent-team/model-experience/task-tool-schemas/what-the-model-sees:
-  en: b4847a0ce7b9dce2
-  zh: 8fd1e319397f5eda
+  en: 4510671a51426698
+  zh: ecad621288d7dfd0
 /deepseek-ai-dsh-tool-agent-team/model-experience/task-tool-schemas/token-effect:
   en: e96ab1af7b6000f1
-  zh: 1e85f1118a5a8277
+  zh: 4fffb351654c7684
 /deepseek-ai-dsh-tool-agent-team/model-experience/task-tool-schemas/kv-cache-effect:
-  en: 41bfcd6adb8058f5
-  zh: 73363ee21021a96a
+  en: cc8917bab528a387
+  zh: 561354dbf61c7aef
 /deepseek-ai-dsh-tool-agent-team/known-limitations-and-deferred-work:
   en: 863e528107d3b510
   zh: bd0551f1f7e4607f

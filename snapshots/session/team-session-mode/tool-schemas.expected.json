@@ -107,6 +107,13 @@
                   },
                   "path": {
                     "type": "string"
+                  },
+                  "version": {
+                    "type": "string",
+                    "description": "Read before pending writes. Omit to consume planned output.",
+                    "enum": [
+                      "current"
+                    ]
                   }
                 },
                 "required": [
@@ -231,11 +238,12 @@
             },
             "action": {
               "type": "string",
-              "description": "Task transition to apply.",
+              "description": "Yield after stopping safely to requeue with revised scopes. Adding unmet prerequisites also requeues active work.",
               "enum": [
                 "claim",
                 "release",
                 "edit",
+                "yield",
                 "set_dependencies",
                 "escalate",
                 "complete",
@@ -254,7 +262,7 @@
             },
             "output": {
               "type": "string",
-              "description": "Result or handoff for edit, set_dependencies or complete."
+              "description": "Result or handoff for edit, yield, set_dependencies or complete."
             },
             "phase": {
               "type": "string",
@@ -288,6 +296,13 @@
                   },
                   "path": {
                     "type": "string"
+                  },
+                  "version": {
+                    "type": "string",
+                    "description": "Read before pending writes. Omit to consume planned output.",
+                    "enum": [
+                      "current"
+                    ]
                   }
                 },
                 "required": [

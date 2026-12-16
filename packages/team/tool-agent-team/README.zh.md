@@ -56,7 +56,11 @@ kind: "package-reference"
 
 任务 `owner` 参数接受 `list_agents` 显示的名称：`lead`、完整名称（例如 `reviewer/checker`）或 Session id。任务结果以 `owner` 报告该名称；所有者没有名称时报告其 Session id；`unowned: true` 筛选没有所有者的任务，`unowned: false` 筛选已分配任务。`owner` 和 `unowned` 筛选不可同时使用。Team 服务以 `ownerId` Session id 授权所有者，并在分配时将完整名称保存到 `ownerName`。根可将任务重新分配给自身或任意可达的可继续执行后代；历史名册记录不授予权限。其他 agent 自行认领就绪任务。更新会检查归属和修订。
 
-创建任务时传入 `reads` 和 `writes`，每项形如 `{"kind":"path","type":"file","path":"src/index.ts"}`。目录使用 `directory`。没有访问时传空数组。编辑时省略数组表示保留原值。`parent_task_id` 记录来源。成员使用 `team_resource_list`、`team_resource_get` 和 `team_schedule_status` 检查资源和进度，Lead 通过 `team_schedule_start`、`team_schedule_pause`、`team_schedule_resume` 和 `team_schedule_finish` 控制调度。
+创建任务时传入 `reads` 和 `writes`，每项形如 `{"kind":"path","type":"file","path":"src/index.ts"}`。目录使用 `directory`。多个任务可并行读取同一资源。默认读取计划生成的结果。如需在待执行的写入之前读取现有内容，给这一项读取声明加上 `"version":"current"`。依赖图自动推导这些前置任务并通过 `resourceBlockedBy` 返回。使用 `blocked_by` 补充其他执行顺序，使用 `parent_task_id` 记录子任务来源。
+
+使用 `team_task_update` 的 `edit` 操作替换列表，省略列表保留原值，传入 `[]` 清空。等修改成功后再访问新资源。如果必须等待尚未执行的生产任务，安全停工后使用 `yield`，提供修改后的列表和 `output` 交接说明，释放当前占用并重新排队。
+
+使用 `team_graph` 按任务或重叠资源追踪前置任务。例如，要把两个写入同一目录的任务拆到不同文件，在 `team_graph_plan.changes` 中传入两个任务各自的 ID、预期版本号和完整的新写入列表。比较 `gainedReady`、`lostReady` 和 `cyclicTasks`。预演时假定调整中的执行任务会重新排队。只有 Lead 可以使用 `apply: true` 提交修改，且只可修改待执行任务。
 
 ### 成功与失败的表现
 
@@ -125,11 +129,11 @@ kind: "package-reference"
 ```markdown
 Agent Teams is available in this session.
 
-Every member may create tasks, including while work is running. Check the board for duplicates. Declare reads and writes as workspace-relative files or directories, using [] for none. Keep writes narrow. Use blocked_by only for actual prerequisites. A parent_task_id records where the work came from and does not block execution. Reads can run together. Overlapping writes exclude other access. Before accessing new resources, edit your declarations and wait for success. On conflict use send_message to coordinate with holders. Stop safely and release before waiting in a cycle, then inform the Lead.
+Anyone can create tasks at any time. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers run together. Pending producers run before consumers and overlapping writers take turns. The graph infers order. Reserve blocked_by for other prerequisites.
 
-Lead: set a short plan with measurable milestones. Publish independent work across stages together with team_task_create. Set phase to a matching milestone, and only use blocked_by for true prerequisites. Start once with team_schedule_start, goal and plan. The scheduler fills slots automatically. While work proceeds, call team_schedule_wait alone. Do not poll workers or the board. On a milestone, failure, escalation, hotspot or user input, inspect affected tasks and advance or revise the plan. Use team_schedule_resume with a revised plan when needed. Keep unrelated work moving. Delegate any newly independent implementation, investigation, tests and reviews. Retire obsolete work safely with its owners. Let ordinary queues drain. For reported hotspots, choose a response that fits the work, such as narrower scopes, an integration owner, or preserving necessary serialization. Verify outputs at review and call team_schedule_finish with the reviewed revision. New work invalidates review.
+The Lead sets a short plan and publishes independent tasks across milestones together. Start once with team_schedule_start, goal and plan. The scheduler fills slots. While work runs, call team_schedule_wait alone. Do not poll workers or the board. At a milestone or exception, advance the plan and publish more independent work. For a bottleneck, use team_graph to find what unlocks others and team_graph_plan to compare options. Consider narrower scopes, one integration owner or necessary serialization. Keep unrelated work running. Verify outputs before team_schedule_finish.
 
-Workers: read your assignment with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own part. Release unused grants promptly. Coordinate handoffs with send_message. Do not hold resources while waiting for work that needs them. Use team_task_update to record output and complete with the latest revision. Before adding unmet prerequisites with set_dependencies, stop safely and save a handoff in output. This releases the assignment for redispatch, so stop working on it. For denied access changes, negotiate with holders first. If unresolved, use escalate with a description of what you tried. The board records routine progress. Message the Lead only when a decision is needed.
+Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Before changing access, use team_task_update with edit. Replace changed lists, omit unchanged ones and use [] to clear. Wait for success. Negotiate conflicts with holders via send_message, then escalate if unresolved. For a cycle or a pending producer, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.
 ```
 
 #### Token 影响
@@ -144,15 +148,15 @@ Workers: read your assignment with team_task_get. Publish independent discoverie
 
 #### 模型看到什么
 
-每个成员接收[生成工具目录](../../../docs/tool-catalog.zh.md#deepseek-aidsh-tool-agent-team)中的相同任务 schema。结果是紧凑的 JSON 任务视图或分页。仅根可重新分配的限制在执行时实施，而非通过不同 schema 实施。
+成员共享[生成工具目录](../../../docs/tool-catalog.zh.md#deepseek-aidsh-tool-agent-team)中的任务、资源和依赖图 schema。服务在成员提交计划或重新分配任务时检查权限。
 
 #### Token 影响
 
-四个 schema 为每次请求的固定开销。工具结果增加紧凑 JSON；`team_task_list` 每页最多返回 100 个任务。所有者名称通常比其取代的 36 字符 Session id 更短。
+这些 schema 是每次请求的固定开销。工具结果采用紧凑 JSON。`team_task_list` 每页最多返回 100 个任务。所有者名称通常比其取代的 36 字符 Session id 更短。
 
 #### KV Cache 影响
 
-这些 schema 对 Lead 与每个后代（包括 `subagent_fork` 子级）都相同，因此 fork 的工具列表与父级请求前缀一致。工具结果追加在可复用前缀之后。加载或卸载插件会改变每个成员的工具列表，并使其已缓存前缀失效。
+Lead 还会收到调度控制工具，因此与 Worker 的工具列表不同。工具结果追加在可复用前缀之后。加载或卸载插件会改变每个成员的工具列表，并使其已缓存前缀失效。
 
 ## 已知限制与延期工作
 
