@@ -64,6 +64,8 @@ On a `Resource hold review` notice, the Lead uses `team_graph` to check who hold
 
 Compare `gainedReady`, `lostReady` and `cyclicTasks` with `team_graph_plan`. By default, preview simulates an active task yielding. Set `keep_running: true` on an in-progress task in `changes` to simulate its owner releasing part of a grant and continuing. For example, after publishing a stable module, the owner could keep writing tests while others consume the module. Ask the owner to stop accessing the released resource before narrowing its declaration with `edit`. Only the Lead can submit `apply: true`, and only for pending tasks without `keep_running`.
 
+Count `retryableEdits` separately from newly ready tasks. These workers already occupy slots and can retry their edits once the blockers release access. Check `reblockedEdits` for the cost to other workers. A preview reserves no access.
+
 ### What success and failure look like
 
 Task tools return compact JSON task views or pages. Stale revisions, unauthorized actions, and unready tasks return errors.

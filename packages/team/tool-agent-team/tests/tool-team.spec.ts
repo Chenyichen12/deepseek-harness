@@ -520,6 +520,7 @@ describe('dsh-tool-team', () => {
     const continuing = { ...change, keep_running: true }
     expect(JSON.parse(text(await plan(continuing)))).toMatchObject({
       applied: false, before: { running: 1, ready: 0 }, after: { running: 1, ready: 1 }, gainedReady: [reader.id],
+      retryableEdits: [], reblockedEdits: [],
     })
     expect(JSON.parse(text(await plan(change)))).toMatchObject({ applied: false, after: { running: 0, ready: 2 } })
     const blocked = { name: 'TeamError', code: 'TEAM_TASK_BLOCKED' }

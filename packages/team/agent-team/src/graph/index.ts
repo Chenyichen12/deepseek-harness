@@ -112,20 +112,30 @@ export class TaskResourceGraph {
 
   /** Compare a candidate rewrite against the current revision without changing the board.
    * @param changes - validated task replacements. Changed tasks drop any denied request.
-   * @returns the prospective readiness delta and the tasks in dependency cycles.
+   * @returns changes in readiness, individual edit retry opportunities and tasks in dependency cycles.
    */
   preview(changes: ReadonlyMap<TeamTaskId, TeamTaskSnapshot>): TeamGraphResult {
+    const waits = (this.board.waits ?? []).filter(w => !changes.has(w.taskId))
     const next = new TaskResourceGraph({
-      tasks: this.board.tasks.map(task => changes.get(task.id) ?? task),
-      waits: (this.board.waits ?? []).filter(w => !changes.has(w.taskId)),
+      tasks: this.board.tasks.map(task => changes.get(task.id) ?? task), waits,
     }, this.threshold)
+    const retryableEdits: TeamTaskId[] = []
+    const reblockedEdits: TeamTaskId[] = []
+    for (const { taskId, revision } of waits) {
+      const task = this.index.byId.get(taskId)
+      if (task?.status !== 'in_progress' || task.revision !== revision) continue
+      const wasBlocked = this.index.blockerCount(taskId) > 0
+      const blocked = next.index.blockerCount(taskId) > 0
+      if (wasBlocked && !blocked) retryableEdits.push(taskId)
+      if (!wasBlocked && blocked) reblockedEdits.push(taskId)
+    }
     const before = new Set(this.index.eligible.map(t => t.id))
     const after = new Set(next.index.eligible.map(t => t.id))
     return {
       applied: false, before: { ...this.summary }, after: { ...next.summary },
       gainedReady: [...after].filter(id => !before.has(id)),
       lostReady: [...before].filter(id => !after.has(id)),
-      cyclicTasks: [...next.cycles.keys()],
+      retryableEdits, reblockedEdits, cyclicTasks: [...next.cycles.keys()],
     }
   }
 }

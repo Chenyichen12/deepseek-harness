@@ -748,7 +748,7 @@
     },
     {
       "name": "team_graph_plan",
-      "description": "Compare readiness and cycles before and after task changes. Previews leave actual grants intact.",
+      "description": "Compare readiness and cycles. Workers in retryableEdits would lose their last blocker. Those in reblockedEdits would regain one. Previews grant no access. Retry each edit after release.",
       "parameters": {
         "type": "object",
         "properties": {

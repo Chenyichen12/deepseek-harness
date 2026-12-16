@@ -2790,7 +2790,7 @@ Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-age
 
 ### `team_graph_plan`
 
-Compare readiness and cycles before and after task changes. Previews leave actual grants intact.
+Compare readiness and cycles. Workers in retryableEdits would lose their last blocker. Those in reblockedEdits would regain one. Previews grant no access. Retry each edit after release.
 
 ```json
 {

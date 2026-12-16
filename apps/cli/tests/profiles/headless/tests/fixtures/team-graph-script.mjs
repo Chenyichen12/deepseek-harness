@@ -122,6 +122,12 @@ export class RepositoryScript extends TeamScript {
       assert.equal(waiting.access, undefined)
       assert.ok(graph.edges.some(edge => edge.from === 'task-3' && edge.to === task_id && edge.reason === 'request'))
       const peer = graph.tasks.find(task => task.access === 'write')
+      const handoff = JSON.parse(yield call('team_graph_plan', { changes: [{
+        task_id: peer.id, expected_revision: peer.revision, keep_running: true, writes: [],
+      }] }))
+      assert.deepEqual(handoff.gainedReady, [])
+      assert.deepEqual(handoff.retryableEdits, [task_id])
+      assert.deepEqual(handoff.reblockedEdits, [])
       yield call('send_message', { agent: peer.owner, message: 'Finish right.js so I can verify it.' })
       this.requestedRelease.resolve()
       await this.released.promise
@@ -165,9 +171,9 @@ export class HoldReviewScript extends TeamScript {
   published = this.gate()
   advice = this.gate()
 
-  constructor({ expectReview, workMs, proactive }) {
+  constructor({ synchronizeReview, workMs, proactive }) {
     super()
-    this.expectReview = expectReview
+    this.synchronizeReview = synchronizeReview
     this.proactive = proactive
     this.workMs = workMs
   }
@@ -212,16 +218,17 @@ export class HoldReviewScript extends TeamScript {
       yield create('Double the value', [shared], [left], task_id)
       yield create('Increment the value', [shared], [right], task_id)
       this.published.resolve()
-      let sum = number(yield read(parts[0]))
-      // The producer has two equal units of work in every variant.
-      await compute(this.workMs / 2, undefined, { signal: history.signal })
-      if (this.expectReview) await until(this.advice, 'the Lead release request')
-      sum += number(yield read(parts[1]))
-      if (received(history, 'agent-message', releaseRequest)) {
-        revision = JSON.parse(yield publish()).revision
+      let sum = 0
+      let released = this.proactive
+      for (const [i, part] of parts.entries()) {
+        if (this.synchronizeReview && i === 2) await until(this.advice, 'the Lead release request')
+        sum += number(yield read(part))
+        if (!released && received(history, 'agent-message', releaseRequest)) {
+          revision = JSON.parse(yield publish()).revision
+          released = true
+        }
+        await compute(this.workMs / parts.length, undefined, { signal: history.signal })
       }
-      await compute(this.workMs / 2, undefined, { signal: history.signal })
-      for (const part of parts.slice(2)) sum += number(yield read(part))
       yield write(tail, 'export const sum = ' + sum + '\n')
     } else {
       const value = number(yield read(shared))

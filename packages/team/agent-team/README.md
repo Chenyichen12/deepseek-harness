@@ -131,7 +131,11 @@ One timer checks the next deadline against the current graph. A wait ends when i
 
 For example, a worker has finished `shared.js` and still needs to write `tail.js`. Preview keeping only `tail.js` and check `gainedReady`. If the output is stable, ask its owner to release `shared.js` through `edit`. Keep the grant when another edit is still necessary.
 
+For a running worker, `retryableEdits` lists task IDs whose last resource blocker would disappear. `reblockedEdits` lists requests that would be blocked again. Each prediction concerns one outstanding request against the proposed grants. Several workers may want the same write, so each must retry its own `edit` after release and wait for a grant.
+
 For offline analysis, call `ResourceHoldTracker.update(graph.index, now)` on successive board revisions and after the returned delay. Supply monotonic integer milliseconds. `inspect` reads the current measurements without acknowledging a review.
+
+To measure releases in the [keyless repository test](../../../apps/cli/tests/agent-team-headless.e2e.ts), build the workspace, set `DSH_EXAMPLE_MODE=lib` and `DSH_TEAM_HOLD_METRICS=1`, then run `pnpm exec vitest run --config vitest.e2e.config.ts apps/cli/tests/agent-team-headless.e2e.ts -t "reviews a long resource hold" --reporter=verbose --silent=false`. Scripted workers continue processing files while the Lead decides. `TEAM_HOLD_METRICS` reports milliseconds from the first task publication to the last completion. Divide total `activeMs` by total `elapsedMs` for mean concurrency. `blockedMs` sums both readers’ waits for the write grant to end.
 
 ### Waiting and interruption
 
@@ -236,7 +240,7 @@ The model reads task views through task-tool results. Host views and the durable
 
 #### Token effect
 
-Each task result adds a compact task view. Task updates add no inbox messages.
+Each task result adds a compact task view. The scheduler groups simultaneous resource reviews into a single Lead notice. Ordinary progress updates add no inbox messages.
 
 #### KV Cache effect
 

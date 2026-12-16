@@ -64,6 +64,8 @@ kind: "package-reference"
 
 使用 `team_graph_plan` 比较 `gainedReady`、`lostReady` 和 `cyclicTasks`。预演默认模拟执行中的任务让出资源并重新排队。在 `changes` 中为执行中的任务设置 `keep_running: true`，可模拟持有者释放部分资源后继续工作。例如，持有者发布稳定模块后可继续编写测试，其他任务可以同时使用该模块。请持有者先停止访问要释放的资源，再用 `edit` 缩小声明范围。只有 Lead 可以提交 `apply: true`，且只可修改待执行任务，不能传入 `keep_running`。
 
+单独考虑 `retryableEdits` 中的任务。这些 Worker 已有执行槽，可以在资源释放后重试变更。用 `reblockedEdits` 查看其他哪些 Worker 的申请会再次受阻。预演不会预留资源。
+
 ### 成功与失败的表现
 
 任务工具返回紧凑的 JSON 任务视图或分页。过期修订、未授权操作和未就绪任务返回错误。

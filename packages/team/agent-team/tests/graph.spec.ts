@@ -131,6 +131,30 @@ describe('resource-derived task order', () => {
     expect(updated.inspect({ resource: other }).tasks.map(t => t.id)).toEqual([grant.id])
   })
 
+  it('predicts retries only when the last blocker leaves a live request', () => {
+    const peer = { ...task('peer', [], []), status: 'in_progress' } as const
+    const first = { ...reader, status: 'in_progress' } as const
+    const last = { ...shared, status: 'in_progress' } as const
+    const waits = [{ taskId: peer.id, revision: 1, reads: [], writes: [input] }]
+    const graph = new TaskResourceGraph({ tasks: [peer, first, last], waits }, 5)
+    const changes = new Map<TeamTaskId, TeamTaskSnapshot>([[first.id, { ...first, reads: [] }]])
+    expect(graph.preview(changes)).toMatchObject({ gainedReady: [], retryableEdits: [], reblockedEdits: [] })
+    changes.set(last.id, { ...last, reads: [] })
+    expect(graph.preview(changes)).toMatchObject({ gainedReady: [], retryableEdits: [peer.id], reblockedEdits: [] })
+    expect(graph.index.blockerCount(peer.id)).toBe(2)
+    changes.set(peer.id, { ...peer, revision: 2 })
+    expect(graph.preview(changes).retryableEdits).toEqual([])
+  })
+
+  it('identifies a producer that would block a retry again without counting stale requests', () => {
+    const peer = { ...task('peer', [], []), status: 'in_progress' } as const
+    const stale = { ...peer, id: TeamTaskId('stale'), revision: 2 }
+    const waits = [peer, stale].map(t => ({ taskId: t.id, revision: 1, reads: [input], writes: [] }))
+    const graph = new TaskResourceGraph({ tasks: [peer, stale, queued], waits }, 5)
+    const result = graph.preview(new Map([[queued.id, { ...queued, writes: [input] }]]))
+    expect(result).toMatchObject({ gainedReady: [], retryableEdits: [], reblockedEdits: [peer.id] })
+  })
+
   it('pages adjacent nodes and edges and keeps a single chain for identical writes', () => {
     const tasks = Array.from({ length: 12 }, (_, i) => task('t' + String(i), [], [input]))
     const graph = new TaskResourceGraph({ tasks }, 5)

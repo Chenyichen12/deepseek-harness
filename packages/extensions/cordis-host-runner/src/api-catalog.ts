@@ -13345,7 +13345,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'TeamGraphResult',
-    declaration: 'export interface TeamGraphResult {\n    applied: boolean;\n    before: TeamGraphSummary;\n    after: TeamGraphSummary;\n    gainedReady: TeamTaskId[];\n    lostReady: TeamTaskId[];\n    cyclicTasks: TeamTaskId[];\n}',
+    declaration: 'export interface TeamGraphResult {\n    applied: boolean;\n    before: TeamGraphSummary;\n    after: TeamGraphSummary;\n    gainedReady: TeamTaskId[];\n    lostReady: TeamTaskId[];\n    retryableEdits: TeamTaskId[];\n    reblockedEdits: TeamTaskId[];\n    cyclicTasks: TeamTaskId[];\n}',
   },
   {
     name: 'TeamGraphSummary',

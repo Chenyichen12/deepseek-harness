@@ -9,6 +9,7 @@ import type { TeamTaskSnapshot } from '@deepseek-ai/dsh-agent-team'
 
 const dshBinScript = fileURLToPath(new URL('../src/bin.ts', import.meta.url))
 const tsconfigPath = fileURLToPath(new URL('../../../tsconfig.json', import.meta.url))
+const measureHandoffs = process.env.DSH_TEAM_HOLD_METRICS === '1'
 const fixturePlugin = new URL('./profiles/headless/tests/fixtures/team-llm.mjs', import.meta.url).href
 
 function records(content: string): Record<string, unknown>[] {
@@ -52,7 +53,8 @@ async function runTeam(cwd: string, prompt: string, hold?: { budgetMs: number; w
     ...(hold === undefined ? [] : [
       '      config:',
       '        holdScenario:',
-      `          expectReview: ${hold.budgetMs > 0 && !hold.proactive}`,
+      // Functional checks synchronize the message on slow machines. Timed runs leave the worker free to finish.
+      `          synchronizeReview: ${!measureHandoffs && hold.budgetMs > 0 && !hold.proactive}`,
       `          proactive: ${hold.proactive}`,
       `          workMs: ${hold.workMs}`,
     ]),
@@ -190,7 +192,7 @@ describe('dsh run with Agent Teams enabled', () => {
       expect(metrics.conflictingGrants).toBe(0)
       expect(metrics.deniedChanges).toBe(0)
       if (proactive) expect(metrics.blockedMs).toBe(0)
-      if (process.env.DSH_TEAM_HOLD_METRICS === '1') {
+      if (measureHandoffs) {
         console.log('TEAM_HOLD_METRICS ' + JSON.stringify({ strategy, budgetMs, workMs, ...metrics }))
       }
     } finally {

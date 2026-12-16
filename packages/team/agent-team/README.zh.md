@@ -131,7 +131,11 @@ flowchart LR
 
 例如，Worker 已写完 `shared.js`，还要写 `tail.js`。Lead 可以预演只保留 `tail.js`，查看 `gainedReady`。若产出已稳定，就请持有者通过 `edit` 释放 `shared.js`。如果还要修改这个文件，就保留占用。
 
+对运行中的 Worker，`retryableEdits` 列出最后一个资源阻塞将消失的任务，`reblockedEdits` 列出申请会再次受阻的任务。预演按提议的资源占用逐项评估申请。多个 Worker 可能申请写入同一文件，每个 Worker 都要在资源释放后重新提交 `edit` 并等待批准。
+
 离线分析时，在任务板每次更新和返回的等待时间到期时调用 `ResourceHoldTracker.update(graph.index, now)`。时间参数使用单调递增的整数毫秒。`inspect` 只读取当前指标，不会将提醒标为已发送。
+
+要在[离线小仓库测试](../../../apps/cli/tests/agent-team-headless.e2e.ts)中测量资源释放的影响，先构建工作区，设置 `DSH_EXAMPLE_MODE=lib` 和 `DSH_TEAM_HOLD_METRICS=1`，再运行 `pnpm exec vitest run --config vitest.e2e.config.ts apps/cli/tests/agent-team-headless.e2e.ts -t "reviews a long resource hold" --reporter=verbose --silent=false`。Lead 做决策时，脚本驱动的 Worker 继续处理文件。`TEAM_HOLD_METRICS` 从首个任务发布计时到最后一个任务完成，单位为毫秒。用 `activeMs` 的总和除以 `elapsedMs` 的总和得到平均并发。`blockedMs` 是两个读任务等待写权限释放的累计时长。
 
 ### 等待与中断
 
@@ -236,7 +240,7 @@ Team 在激活前要求 `sessionPersistence` 可用。`Service.init` 等待 `age
 
 #### Token 影响
 
-每个任务结果增加一个紧凑任务视图。任务更新不增加收件箱文本。
+每个任务结果增加一个紧凑任务视图。调度器将同时到期的资源提醒合并为一条发给 Lead 的通知。普通进度更新不会增加收件箱文本。
 
 #### KV Cache 影响
 

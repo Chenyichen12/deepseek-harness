@@ -192,6 +192,10 @@ export interface TeamGraphResult {
   after: TeamGraphSummary
   gainedReady: TeamTaskId[]
   lostReady: TeamTaskId[]
+  /** Running tasks whose outstanding edits would lose their last blocker. Each must still retry. */
+  retryableEdits: TeamTaskId[]
+  /** Running tasks whose previously unblocked edits would face a blocker again. */
+  reblockedEdits: TeamTaskId[]
   cyclicTasks: TeamTaskId[]
 }
 

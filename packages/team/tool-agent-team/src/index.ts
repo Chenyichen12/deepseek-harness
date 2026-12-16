@@ -220,7 +220,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   })), 'tool-agent-team.team_graph')
   ctx.effect(() => tools.register(defineTool({
     name: 'team_graph_plan', host: 'independent',
-    description: 'Compare readiness and cycles before and after task changes. Previews leave actual grants intact.',
+    description: 'Compare readiness and cycles. Workers in retryableEdits would lose their last blocker. Those in reblockedEdits would regain one. Previews grant no access. Retry each edit after release.',
     parameters: {
       changes: { type: 'array', required: true, description: 'Replace supplied fields. Omit unchanged fields.', items: {
         type: 'object', additionalProperties: false, properties: {
@@ -233,7 +233,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     },
     output: jsonOutput({ type: 'object', additionalProperties: false, properties: {
       applied: { type: 'boolean', required: true }, before: GRAPH_SUMMARY, after: GRAPH_SUMMARY,
-      gainedReady: IDS, lostReady: IDS, cyclicTasks: IDS,
+      gainedReady: IDS, lostReady: IDS, retryableEdits: IDS, reblockedEdits: IDS, cyclicTasks: IDS,
     } }),
     isConcurrencySafe: args => !args.apply,
     async execute({ changes, apply }, exec) {

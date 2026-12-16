@@ -245,7 +245,8 @@ export class TeamScheduler {
       messages.push('Resource hold review ' + JSON.stringify({
         count: due.length, task, ...hold, availableSlots, unlocks: graph.unlocks(task).length, ...this.reviewPolicy,
       }) + '. Inspect team_graph and preview partial releases with team_graph_plan keep_running=true. ' +
-        'Weigh gainedReady and available slots against handoff cost. Ask the owner to release only stable outputs or unused reads. ' +
+        'Weigh gainedReady and available slots against handoff cost. Existing workers in retryableEdits need no new slot. ' +
+        'Ask the owner to release only stable outputs or unused reads. Notify waiting workers to retry after release. ' +
         'Let nearly finished work complete when that is faster.')
     }
     this.pressure = current
