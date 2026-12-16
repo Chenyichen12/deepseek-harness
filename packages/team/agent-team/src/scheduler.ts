@@ -79,17 +79,18 @@ export class TeamScheduler {
       status: (this.active ? current?.status ?? 'running' : current?.status === 'finished' ? 'finished' : 'paused') satisfies TeamSchedule['status'] }
   }
 
-  private async report(status: TeamSchedule['status'], reason?: string, objective?: string) {
+  private async report(status: TeamSchedule['status'], reason?: string, objective?: string, milestones?: string[]) {
     const root = this.root
     const state = this.journal.state(root)
     const { running, limit } = this.ctx.subagents.capacityOf(root)
     const old = state.schedule
     const goal = objective ?? (old?.status === 'finished' && status === 'running' ? undefined : old?.goal)
+    const plan = milestones ?? (old?.status === 'finished' && status === 'running' ? undefined : old?.plan)
     const writeHotspotThreshold = this.writeHotspotThreshold
-    if (old?.writeHotspotThreshold === writeHotspotThreshold && old.goal === goal && old.status === status &&
+    if (old?.writeHotspotThreshold === writeHotspotThreshold && old.goal === goal && old.status === status && plan === old.plan &&
       old.running === running && old.limit === limit && old.reason === reason) return
     const schedule = {
-      writeHotspotThreshold, ...(goal && { goal }), status, running, limit,
+      writeHotspotThreshold, ...(goal && { goal }), ...(plan && { plan }), status, running, limit,
       revision: (old?.revision ?? 0) + 1, ...(reason && { reason }),
     }
     root.session.append('team/schedule', { teamId: state.id, schedule })
@@ -107,9 +108,15 @@ export class TeamScheduler {
    * @param action - Lead operation.
    * @param revision - review revision required for final acceptance.
    * @param goal - objective and acceptance criteria supplied at start.
+   * @param plan - milestones on start or resume, omitted to retain an existing run's plan.
    * @returns current schedule.
    */
-  async control(action: 'start' | 'resume' | 'pause' | 'finish', revision?: number, goal?: string) {
+  async control(action: 'start' | 'resume' | 'pause' | 'finish', revision?: number, goal?: string, plan?: string[]) {
+    const milestones = plan?.map(entry => entry.trim())
+    if (milestones && ((action !== 'start' && action !== 'resume') || milestones.includes('') ||
+      new Set(milestones).size !== milestones.length)) {
+      throw new TeamError('Use unique nonempty milestones only on start or resume', 'TEAM_INVALID_ARGUMENT')
+    }
     if (goal !== undefined && (action !== 'start' || !goal.trim())) {
       throw new TeamError('Provide a nonempty goal only when starting dispatch', 'TEAM_INVALID_ARGUMENT')
     }
@@ -130,7 +137,7 @@ export class TeamScheduler {
         if (!this.ctx.subagents.getProvider(this.provider)?.continuable) {
           throw new TeamError('Configure a continuable schedulerProvider: ' + this.provider, 'TEAM_INVALID_CONFIG')
         }
-        await this.report('running', undefined, goal?.trim())
+        await this.report('running', undefined, goal?.trim(), milestones)
         this.active = this.journal.state(this.root).enabled === true && !this.lifetime.signal.aborted
       }
     })

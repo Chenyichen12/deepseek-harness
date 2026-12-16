@@ -75,9 +75,11 @@ export class TeamTaskBoard {
         throw new TeamError('Team task id space exhausted', 'TEAM_TASK_LIMIT')
       }
       if (request.parentTaskId !== undefined) this.dependencies([request.parentTaskId], state)
+      const phase = request.phase ?? state.tasks.find(t => t.id === request.parentTaskId)?.phase
       const declarations = declarationsForWorkspace(request)
       const task: TeamTaskSnapshot = {
         id,
+        ...(phase !== undefined && { phase: requiredText(phase, 'phase', 200) }),
         createdBy: caller.id,
         creatorName: this.ctx.subagents.namesOf(caller).self,
         ...(request.parentTaskId && { parentTaskId: request.parentTaskId }),
@@ -181,7 +183,7 @@ export class TeamTaskBoard {
           break
         case 'edit': {
           authorizeOwner()
-          if (request.subject === undefined && request.description === undefined &&
+          if (request.phase === undefined && request.subject === undefined && request.description === undefined &&
             request.writeScopes === undefined && request.reads === undefined && request.writes === undefined) {
             throw new TeamError('task edit requires subject, description, or write_scopes', 'TEAM_INVALID_ARGUMENT')
           }
@@ -191,6 +193,7 @@ export class TeamTaskBoard {
           })
           next = {
             ...current,
+            ...(request.phase !== undefined && { phase: requiredText(request.phase, 'phase', 200) }),
             ...request.subject === undefined ? {} : { subject: requiredText(request.subject, 'subject', 200) },
             ...request.description === undefined
               ? {}

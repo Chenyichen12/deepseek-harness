@@ -105,6 +105,8 @@ export interface TeamSchedule {
   writeHotspotThreshold?: number
   /** Lead's objective and acceptance criteria, independent of executable tasks. */
   goal?: string
+  /** Ordered milestones. Only blockedBy determines dispatch order. */
+  plan?: string[]
   status: 'running' | 'paused' | 'blocked' | 'review' | 'finished'
   running: number
   limit: number
@@ -128,6 +130,7 @@ export type TeamActivity =
 
 /** Fields absent from historical task records. */
 interface TaskDetails {
+  readonly phase?: string
   readonly createdBy?: SessionId
   readonly creatorName?: string
   readonly parentTaskId?: TeamTaskId
@@ -230,6 +233,7 @@ export interface Config {
 
 /** Input for creating one shared task. */
 export interface CreateTeamTaskRequest {
+  readonly phase?: string
   readonly parentTaskId?: TeamTaskId
   readonly subject: string
   readonly description: string
@@ -252,6 +256,7 @@ export type TeamTaskAction =
 
 /** Compare-and-set mutation of one shared task. */
 export interface UpdateTeamTaskRequest {
+  readonly phase?: string
   readonly taskId: TeamTaskId
   readonly expectedRevision: number
   readonly action: TeamTaskAction

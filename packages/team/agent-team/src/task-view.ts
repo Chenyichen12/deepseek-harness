@@ -47,6 +47,7 @@ export function projectTaskView(state: TeamState, task: TeamTaskSnapshot): TeamT
     }
   }
   return {
+    ...(task.phase !== undefined && { phase: task.phase }),
     ...(task.createdBy && { createdBy: task.createdBy }),
     ...(task.creatorName && { creatorName: task.creatorName }),
     ...(task.parentTaskId && { parentTaskId: task.parentTaskId }),

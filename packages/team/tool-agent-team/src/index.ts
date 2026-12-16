@@ -63,6 +63,7 @@ const TASK_VIEW_SCHEMA = {
     status: { type: 'string', required: true, enum: ['pending', 'dispatching', 'failed', 'in_progress', 'completed', 'deleted'] },
     owner: { type: 'string' },
     blockedBy: { type: 'array', required: true, items: { type: 'string' } },
+    phase: { type: 'string' },
     creatorName: { type: 'string' }, parentTaskId: { type: 'string' },
     reads: DECLARATIONS, writes: DECLARATIONS,
     conflicts: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
@@ -167,6 +168,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     parameters: {
       subject: { type: 'string', required: true, description: 'Concise task title.' },
       description: { type: 'string', required: true, description: 'Complete task details and acceptance criteria.' },
+      phase: { type: 'string', description: 'Optional plan milestone. Does not block dispatch.' },
       blocked_by: { type: 'array', items: { type: 'string' }, description: 'Task ids that must complete first.' },
       reads: { ...DECLARATIONS, required: true },
       writes: { ...DECLARATIONS, required: true },
@@ -178,6 +180,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const task = await ctx.agentTeams.createTask(caller, {
         subject: args.subject,
         description: args.description,
+        ...(args.phase !== undefined && { phase: args.phase }),
         ...args.blocked_by === undefined ? {} : { blockedBy: args.blocked_by.map(brandString<TeamTaskId>) },
         reads: args.reads, writes: args.writes,
         ...(args.parent_task_id !== undefined && { parentTaskId: brandString<TeamTaskId>(args.parent_task_id) }),
@@ -260,6 +263,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       },
       subject: { type: 'string', description: 'Replacement title for edit.' },
       description: { type: 'string', description: 'Replacement details for edit.' },
+      phase: { type: 'string', description: 'Optional plan milestone. Does not block dispatch.' },
       blocked_by: { type: 'array', items: { type: 'string' }, description: 'Complete blocker list for set_dependencies.' },
       reads: DECLARATIONS, writes: DECLARATIONS,
       owner: { type: 'string', description: 'Agent name of the root or any continuable descendant for root-only reassign; omit to unassign.' },
@@ -274,6 +278,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         action: args.action,
         ...args.subject === undefined ? {} : { subject: args.subject },
         ...args.description === undefined ? {} : { description: args.description },
+        ...(args.phase !== undefined && { phase: args.phase }),
         ...args.blocked_by === undefined ? {} : { blockedBy: args.blocked_by.map(brandString<TeamTaskId>) },
         ...(args.reads && { reads: args.reads }), ...(args.writes && { writes: args.writes }),
         ...args.owner === undefined ? {} : { owner: await ctx.subagents.resolveName(caller, args.owner, exec.signal) },
@@ -289,10 +294,13 @@ export function apply(ctx: Context, config: Config = {}): void {
         : 'Lead only: ' + operation + ' automatic dispatch. Finish requires the reviewed revision.',
       parameters: {
         revision: { type: 'integer', description: 'Reviewed schedule revision for finish.' },
+        ...((operation === 'start' || operation === 'resume') && {
+          plan: { type: 'array' as const, items: { type: 'string' as const }, description: 'Ordered milestones and acceptance criteria.' },
+        }),
         ...(operation === 'start' && { goal: { type: 'string' as const, description: 'Overall goal and acceptance criteria.' } }),
       },
       output: jsonOutput({ type: 'object', additionalProperties: false, properties: {
-        goal: { type: 'string' },
+        plan: { type: 'array', items: { type: 'string' } }, goal: { type: 'string' },
         available: { type: 'integer', required: true }, ready: { type: 'integer', required: true },
         resourceBlocked: { type: 'integer', required: true }, dependencyBlocked: { type: 'integer', required: true },
         writeHotspotThreshold: { type: 'integer', required: true },
@@ -303,7 +311,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       } }),
       isConcurrencySafe: () => operation === 'status',
       async execute(args, exec) {
-        return ctx.agentTeams.schedule(callingAgent(exec.agent, name), operation, args.revision, args.goal)
+        return ctx.agentTeams.schedule(callingAgent(exec.agent, name), operation, args.revision, args.goal, args.plan)
       },
     })), 'tool-agent-team.' + name)
   }

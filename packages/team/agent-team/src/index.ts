@@ -244,9 +244,11 @@ export class TeamService extends TypertRemoteService {
    * @param action - operation on this root.
    * @param revision - review revision for finish.
    * @param goal - objective and acceptance criteria for a new run.
+   * @param plan - ordered milestones on start or resume. Omission on resume preserves the current plan.
    * @returns the current run and capacity.
    */
-  async schedule(caller: Agent, action: 'start' | 'resume' | 'pause' | 'finish' | 'status', revision?: number, goal?: string): Promise<TeamSchedule & TeamDiagnostics & { writeHotspotThreshold: number }> {
+  async schedule(caller: Agent, action: 'start' | 'resume' | 'pause' | 'finish' | 'status',
+    revision?: number, goal?: string, plan?: string[]): Promise<TeamSchedule & TeamDiagnostics & { writeHotspotThreshold: number }> {
     const root = this.ctx.subagents.rootOf(caller)
     if (!this.isEnabled(root)) throw new TeamError('Enable Agent Teams first', 'TEAM_DISABLED')
     if (action !== 'status' && caller !== root) throw new TeamError('Only the Lead controls scheduling', 'TEAM_LEAD_REQUIRED')
@@ -255,7 +257,7 @@ export class TeamService extends TypertRemoteService {
       scheduler = new TeamScheduler(this.ctx, root, this.journal, this.provider, this.bypasses, this.writeHotspotThreshold)
       this.schedulers.set(root, scheduler)
     }
-    return action === 'status' ? scheduler.status() : scheduler.control(action, revision, goal)
+    return action === 'status' ? scheduler.status() : scheduler.control(action, revision, goal, plan)
   }
 }
 

@@ -35,6 +35,7 @@ const resourceSchema = z.object({
   type: z.enum(['file', 'directory']),
 }).strict()
 const taskDetails = {
+  phase: z.string().min(1).max(200).optional(),
   createdBy: sessionIdSchema.optional(), creatorName: z.string().optional(), parentTaskId: teamTaskIdSchema.optional(),
   reads: z.array(resourceSchema).optional(), writes: z.array(resourceSchema).optional(),
 }
@@ -48,6 +49,7 @@ const activitySchema = z.array(z.union([
 ]))
 const scheduleSchema = z.object({
   writeHotspotThreshold: positiveSafeInteger.min(2).optional(),
+  plan: z.array(z.string().min(1)).optional(),
   goal: z.string().trim().min(1).optional(),
   status: statusSchema,
   running: nonNegativeSafeInteger, limit: positiveSafeInteger, revision: nonNegativeSafeInteger, reason: z.string().optional(),
