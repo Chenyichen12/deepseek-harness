@@ -1,6 +1,8 @@
 /** Resource matching and derived Team occupancy. */
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { TeamConflict, TeamResource, TeamResourceId, TeamResourceView, TeamResourceWait, TeamTaskSnapshot } from './types.ts'
+import type { TeamConflict, TeamResource, TeamResourceId, TeamResourceRead, TeamResourceView, TeamResourceWait, TeamTaskId, TeamTaskSnapshot } from './types.ts'
+import type { DependencyIndex } from './graph/dependencies.ts'
+import { TeamError } from './error.ts'
 import { writeScope } from './validation.ts'
 
 /** Matching operations for one resource kind. */
@@ -12,7 +14,7 @@ export interface TeamResourceDefinition<R extends TeamResource> {
 
 const definitions = {
   path: {
-    normalize: resource => ({ ...resource, path: writeScope(resource.path) }),
+    normalize: resource => ({ kind: resource.kind, type: resource.type, path: writeScope(resource.path) }),
     key: resource => resource.path,
     contains: (parent, child) => parent.path === child.path ||
       (parent.type === 'directory' && child.path.startsWith(parent.path + '/')),
@@ -41,7 +43,7 @@ export function resourceId(resource: TeamResource): TeamResourceId {
  * @returns whether the parent covers the child.
  */
 export function contains(parent: TeamResource, child: TeamResource): boolean {
-  return parent.kind === child.kind && definitions[parent.kind].contains(parent, child)
+  return definitions[parent.kind].contains(parent, child)
 }
 
 /** Test overlap including containment by a directory.
@@ -57,17 +59,26 @@ export function overlaps(a: TeamResource, b: TeamResource): boolean {
  * @param task - task or proposed edit.
  * @returns normalized, deduplicated read and write sets.
  */
-export function access(task: { reads?: readonly TeamResource[]; writes?: readonly TeamResource[]; writeScopes?: readonly string[] }) {
-  const unique = (items: readonly TeamResource[]) => {
-    const map = new Map<TeamResourceId, TeamResource>()
+export function access(task: { reads?: readonly TeamResourceRead[]; writes?: readonly TeamResource[]; writeScopes?: readonly string[] }): {
+  reads: TeamResourceRead[]
+  writes: TeamResource[]
+} {
+  const unique = (items: readonly TeamResourceRead[], reading: boolean) => {
+    const map = new Map<TeamResourceId, TeamResourceRead>()
     for (const item of items) {
-      const value = normalize(item)
-      if (map.get(resourceId(value))?.type !== 'directory') map.set(resourceId(value), value)
+      const value: TeamResourceRead = normalize(item)
+      const id = resourceId(value)
+      const previous = map.get(id)
+      if ((!reading && item.version !== undefined) || (previous && previous.version !== item.version)) {
+        throw new TeamError('Specify a single version per read and omit version on writes', 'TEAM_INVALID_ARGUMENT')
+      }
+      if (item.version) value.version = item.version
+      if (previous?.type !== 'directory') map.set(id, value)
     }
     return [...map.values()]
   }
-  const writes = unique(task.writes ?? (task.writeScopes ?? []).map(path => ({ kind: 'path', type: 'directory', path })))
-  const reads = unique(task.reads ?? []).filter(r => !writes.some(w => w.path === r.path && (w.type === 'directory' || r.type === 'file')))
+  const writes = unique(task.writes ?? (task.writeScopes ?? []).map(path => ({ kind: 'path', type: 'directory', path })), false)
+  const reads = unique(task.reads ?? [], true).filter(r => !writes.some(w => w.path === r.path && (w.type === 'directory' || r.type === 'file')))
   return { reads, writes }
 }
 
@@ -80,7 +91,11 @@ export function holds(task: TeamTaskSnapshot): boolean {
 }
 
 const cache = new WeakMap<TeamTaskSnapshot, ReturnType<typeof access>>()
-function targets(task: TeamTaskSnapshot) {
+/** Normalize once for an immutable board revision.
+ * @param task - immutable task snapshot.
+ * @returns shared declarations, never to be mutated.
+ */
+export function targets(task: TeamTaskSnapshot): ReturnType<typeof access> {
   let result = cache.get(task)
   if (!result) {
     result = access(task)
@@ -106,46 +121,136 @@ interface IndexedTask {
   task: TeamTaskSnapshot
 }
 
-/** Task positions for one resource and each of its descendant scopes. */
-class ScopeIndex {
-  private readonly exact = new Map<TeamResourceId, IndexedTask[]>()
-  private readonly descendants = new Map<TeamResourceId, IndexedTask[]>()
+type Bucket<T> = Map<string, T>
 
-  add(resource: TeamResource, entry: IndexedTask) {
-    const append = (map: Map<TeamResourceId, IndexedTask[]>, id: TeamResourceId) => {
-      const bucket = map.get(id)
-      if (bucket) bucket.push(entry)
-      else map.set(id, [entry])
+/** Index the latest entry per caller-supplied key at each overlapping scope. */
+export class ScopeIndex<T> {
+  private readonly files = new Map<TeamResourceId, Bucket<T>>()
+  private readonly directories = new Map<TeamResourceId, Bucket<T>>()
+  private readonly descendants = new Map<TeamResourceId, Bucket<T>>()
+
+  /** Insert a distinct membership, or replace the entry at the same key and scope.
+   * @param resource - normalized declaration.
+   * @param key - membership identity.
+   * @param entry - value to return for overlapping queries.
+   */
+  add(resource: TeamResource, key: string, entry: T): void {
+    const append = (map: Map<TeamResourceId, Bucket<T>>, id: TeamResourceId) => {
+      const bucket = map.get(id) ?? new Map<string, T>()
+      bucket.set(key, entry)
+      map.set(id, bucket)
     }
-    append(this.exact, resourceId(resource))
+    append(resource.type === 'directory' ? this.directories : this.files, resourceId(resource))
     for (const id of ancestors(resource)) append(this.descendants, id)
   }
 
-  collect(resource: TeamResource, positions: Set<IndexedTask>) {
+  private *matching(resource: TeamResource) {
     const key = resourceId(resource)
-    for (const position of this.exact.get(key) ?? []) positions.add(position)
+    const files = this.files.get(key)
+    if (files) yield files
+    const directories = this.directories.get(key)
+    if (directories) yield directories
     for (const id of ancestors(resource)) {
-      for (const position of this.exact.get(id) ?? []) positions.add(position)
+      const parent = this.directories.get(id)
+      if (parent) yield parent
     }
     if (resource.type === 'directory') {
-      for (const position of this.descendants.get(key) ?? []) positions.add(position)
+      const children = this.descendants.get(key)
+      if (children) yield children
     }
+  }
+
+  /** Accumulate entries at overlapping scopes.
+   * @param resource - target to look up.
+   * @param positions - destination set for matching entries.
+   */
+  collect(resource: TeamResource, positions: Set<T>): void {
+    for (const bucket of this.matching(resource)) {
+      for (const position of bucket.values()) positions.add(position)
+    }
+  }
+
+  /** Count matching memberships except the requesting task.
+   * @param resource - target to look up.
+   * @param except - task to omit.
+   * @returns membership count across matching buckets.
+   */
+  pressure(resource: TeamResource, except: TeamTaskId): number {
+    let count = 0
+    for (const bucket of this.matching(resource)) {
+      count += bucket.size - Number(bucket.has(except))
+    }
+    return count
   }
 }
 
-/** Candidate index for a fixed set of task snapshots in one dispatch round. */
+function ordered(positions: Set<IndexedTask>): TeamTaskSnapshot[] {
+  return [...positions].sort((a, b) => a.position - b.position).map(entry => entry.task)
+}
+
+/** Candidate index for one board view or growing dispatch batch. */
 export class ResourceIndex {
-  private readonly readers = new ScopeIndex()
-  private readonly writers = new ScopeIndex()
+  private readonly readers = new ScopeIndex<IndexedTask>()
+  private readonly writers = new ScopeIndex<IndexedTask>()
+  private nextPosition = 0
 
   /** @param tasks - immutable grants or candidates in board order. */
   constructor(tasks: readonly TeamTaskSnapshot[]) {
-    tasks.forEach((task, position) => {
-      const grant = targets(task)
-      const entry = { task, position }
-      for (const resource of grant.reads) this.readers.add(resource, entry)
-      for (const resource of grant.writes) this.writers.add(resource, entry)
-    })
+    for (const task of tasks) this.add(task)
+  }
+
+  /** Append a distinct task to this batch.
+   * @param task - immutable snapshot whose id is absent from the index.
+   */
+  add(task: TeamTaskSnapshot): void {
+    const grant = targets(task)
+    const entry = { task, position: this.nextPosition++ }
+    for (const resource of grant.reads) this.readers.add(resource, task.id, entry)
+    for (const resource of grant.writes) this.writers.add(resource, task.id, entry)
+  }
+
+  /** Find all declarations of one mode overlapping a resource.
+   * @param resource - normalized target.
+   * @param mode - indexed declaration mode.
+   * @returns matching task snapshots once each in insertion order.
+   */
+  overlapping(resource: TeamResource, mode: 'read' | 'write'): TeamTaskSnapshot[] {
+    const positions = new Set<IndexedTask>()
+    const index = mode === 'read' ? this.readers : this.writers
+    index.collect(resource, positions)
+    return ordered(positions)
+  }
+
+  /** Score potential write serialization without counting shared readers.
+   * @param task - candidate writer.
+   * @returns the number of competing memberships across its write scopes.
+   */
+  writePressure(task: TeamTaskSnapshot): number {
+    let count = 0
+    for (const resource of targets(task).writes) count += this.writers.pressure(resource, task.id)
+    return count
+  }
+
+  /** Score contention without enumerating neighboring tasks. A peer may contribute on several scopes.
+   * @param task - proposed assignment, excluded from its own count.
+   * @returns sum of competing memberships across matching access scopes.
+   */
+  pressure(task: TeamTaskSnapshot): number {
+    const requested = targets(task)
+    let count = this.writePressure(task)
+    for (const resource of requested.reads) count += this.writers.pressure(resource, task.id)
+    for (const resource of requested.writes) {
+      count += this.readers.pressure(resource, task.id)
+    }
+    return count
+  }
+
+  /** Test admission against the index.
+   * @param task - proposed assignment.
+   * @returns whether any other indexed task holds incompatible access.
+   */
+  hasConflict(task: TeamTaskSnapshot): boolean {
+    return this.pressure(task) > 0
   }
 
   /** Resolve actual overlaps only among tasks sharing a relevant scope.
@@ -160,7 +265,7 @@ export class ResourceIndex {
       this.readers.collect(resource, positions)
       this.writers.collect(resource, positions)
     }
-    return conflicts(task, [...positions].sort((a, b) => a.position - b.position).map(entry => entry.task))
+    return conflicts(task, ordered(positions))
   }
 }
 
@@ -189,75 +294,45 @@ export function conflicts(task: TeamTaskSnapshot, holders: readonly TeamTaskSnap
 }
 
 /** Derive the shared resource board from non-deleted task declarations.
- * @param tasks - current tasks in creation order.
+ * @param graph - graph of the current task revisions.
  * @param waits - requested changes to existing grants.
  * @returns detached resource views.
  */
-export function resources(tasks: readonly TeamTaskSnapshot[], waits: readonly TeamResourceWait[] = []): TeamResourceView[] {
+export function resources(graph: DependencyIndex, waits: readonly TeamResourceWait[] = []): TeamResourceView[] {
   const rows = new Map<TeamResourceId, TeamResourceView>()
-  for (const task of tasks) {
+  for (const task of graph.byId.values()) {
     if (task.status === 'deleted') continue
     const { reads, writes } = targets(task)
     for (const resource of [...reads, ...writes]) {
       const id = resourceId(resource)
       const row: TeamResourceView = rows.get(id) ?? {
-        id, resource: { ...resource }, readers: [], writers: [], waitingReaders: [], waitingWriters: [],
+        id, resource: normalize(resource), readers: [], writers: [], waitingReaders: [], waitingWriters: [],
       }
-      if (resource.type === 'directory') row.resource = { ...resource }
+      if (resource.type === 'directory') row.resource = normalize(resource)
       rows.set(id, row)
       const write = writes.includes(resource)
       if (task.status === 'pending') (write ? row.waitingWriters : row.waitingReaders).push(task.id)
     }
   }
   for (const wait of waits) {
-    const task = tasks.find(t => t.id === wait.taskId)
-    if (!task) continue
-    const blocked = conflicts({ ...task, ...wait }, tasks.filter(holds))
+    const task = graph.byId.get(wait.taskId)
+    if (!task || !holds(task) || task.revision !== wait.revision) continue
+    const blocked = graph.conflicts(task, { ...task, ...wait })
     for (const resource of [...wait.reads, ...wait.writes]) {
       const id = resourceId(resource)
       if (!blocked.some(c => c.resource === id)) continue
       const row: TeamResourceView = rows.get(id) ?? {
-        id, resource: { ...resource }, readers: [], writers: [], waitingReaders: [], waitingWriters: [],
+        id, resource: normalize(resource), readers: [], writers: [], waitingReaders: [], waitingWriters: [],
       }
       rows.set(id, row)
       const queue = wait.writes.includes(resource) ? row.waitingWriters : row.waitingReaders
       queue.push(task.id)
     }
   }
-  const holders = tasks.filter(holds)
   for (const row of rows.values()) {
-    for (const holder of holders) {
-      const grant = targets(holder)
-      if (grant.writes.some(target => overlaps(target, row.resource))) row.writers.push(holder.id)
-      else if (grant.reads.some(target => overlaps(target, row.resource))) row.readers.push(holder.id)
-    }
+    row.writers = graph.holders.overlapping(row.resource, 'write').map(task => task.id)
+    const writers = new Set(row.writers)
+    row.readers = graph.holders.overlapping(row.resource, 'read').map(task => task.id).filter(id => !writers.has(id))
   }
   return [...rows.values()]
-}
-
-
-/** Trace a cycle closed by the most recent change request.
- * @param request - most recent denied edit.
- * @param waits - outstanding requests.
- * @param tasks - current grants.
- * @returns participants in dependency order, or an empty array.
- */
-export function waitCycle(request: TeamResourceWait, waits: readonly TeamResourceWait[], tasks: readonly TeamTaskSnapshot[]) {
-  const seen = new Set<string>()
-  const path: TeamTaskSnapshot[] = []
-  const holders = tasks.filter(holds)
-  function visit(wait: TeamResourceWait): boolean {
-    if (seen.has(wait.taskId)) return wait.taskId === request.taskId
-    seen.add(wait.taskId)
-    const task = holders.find(t => t.id === wait.taskId)
-    if (!task) return false
-    path.push(task)
-    for (const conflict of conflicts({ ...task, ...wait }, holders)) {
-      const next = waits.find(w => w.taskId === conflict.taskId)
-      if (next && visit(next)) return true
-    }
-    path.pop()
-    return false
-  }
-  return visit(request) ? path : []
 }

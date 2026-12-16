@@ -73,6 +73,10 @@ interface TeamTaskSnapshot extends TaskDetails {
 
 Tasks in `dispatching` or `in_progress` hold resources. A `failed` task awaits review. Views include creator, source and conflicts.
 
+The [resource graph](../../packages/team/agent-team/README.md#resource-graph) derives `resourceBlockedBy` from pending declarations, active grants and denied edits. The service recomputes these constraints when the board changes. Explicit `blockedBy` covers prerequisites that cannot be expressed as file access.
+
+Use `TeamGraphQuery` to focus a `TeamGraphView` on an overlapping resource or a task and its neighbors. The edge direction is prerequisite to dependent. `TeamGraphPlan` proposes replacement declarations for named revisions. `TeamGraphResult` compares the ready sets before and after. `TeamDiagnostics` counts explicit and resource blockers separately, assigning tasks with both to the explicit count.
+
 <a id="web-projection"></a>
 
 ## Web projection
@@ -85,6 +89,8 @@ The root Session publishes non-deleted task views through `SessionProjectionMap.
 /** Runtime-enriched task view returned to tools and hosts. */
 interface TeamTaskView extends TaskDetails {
   readonly conflicts?: TeamConflict[]
+  /** Unfinished resource prerequisites, derived from the live declarations. */
+  readonly resourceBlockedBy?: TeamTaskId[]
   readonly id: TeamTaskId
   readonly revision: number
   readonly subject: string
@@ -107,6 +113,8 @@ interface TeamTaskView extends TaskDetails {
  * record; tasks then stay at the last valid state.
  */
 interface TeamProjection {
+  readonly diagnostics?: TeamDiagnostics
+  readonly activity?: TeamActivity[]
   readonly enabled: boolean
   readonly tasks: TeamTaskView[]
   readonly resources?: TeamResourceView[]
@@ -197,19 +205,43 @@ listTasks(caller: Agent): TeamTaskView[]
  */
 async updateTask(caller: Agent, request: UpdateTeamTaskRequest, signal?: AbortSignal): Promise<TeamTaskView>
 
+/** Inspect the live resource-derived order without reserving work.
+ * @param caller - live member of the enabled Team.
+ * @param query - optional task or resource focus and page, defaulting to the first board page.
+ * @returns current bottlenecks, runnable counts and reasoned dependencies.
+ */
+graph(caller: Agent, query: TeamGraphQuery = {}): TeamGraphView
+
+/** Preview a replacement or, as Lead, commit checked pending revisions before the next dispatch.
+ * @param caller - live member, or the Lead when applying.
+ * @param plan - proposed declarations. Omit apply to simulate without affecting grants.
+ * @param signal - optional cancellation before the first append.
+ * @returns the graph impact at the checked revisions.
+ */
+async planGraph(caller: Agent, plan: TeamGraphPlan, signal?: AbortSignal): Promise<TeamGraphResult>
+
 /** Inspect declared resources and their holders.
  * @param caller - a live member.
  * @returns the shared board's resources.
  */
 listResources(caller: Agent): TeamResourceView[]
 
+/** Wait for a decision event or new Lead input without polling.
+ * @param caller - live Team Lead.
+ * @param signal - cancellation of the waiting tool call.
+ * @returns current schedule status and whether new input awaits the Lead.
+ */
+async wait(caller: Agent, signal: AbortSignal): Promise<{ status: TeamSchedule['status']; revision: number; inputPending: boolean }>
+
 /** Inspect the scheduler or change admission as Lead.
  * @param caller - current Team member.
  * @param action - operation on this root.
  * @param revision - review revision for finish.
+ * @param goal - objective and acceptance criteria for a new run.
+ * @param plan - ordered milestones on start or resume. Omission on resume preserves the current plan.
  * @returns the current run and capacity.
  */
-async schedule(caller: Agent, action: 'start' | 'resume' | 'pause' | 'finish' | 'status', revision?: number): Promise<TeamSchedule>
+async schedule(caller: Agent, action: 'start' | 'resume' | 'pause' | 'finish' | 'status', revision?: number, goal?: string, plan?: string[]): Promise<TeamSchedule & TeamDiagnostics & { writeHotspotThreshold: number }>
 ```
 
 Types: [Agent](core.md)

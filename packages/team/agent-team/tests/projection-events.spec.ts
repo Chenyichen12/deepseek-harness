@@ -52,6 +52,32 @@ function project(rootId: SessionId, events: readonly SessionEvent[], inherited =
   return state
 }
 
+it('rebuilds graph order from task and request records including current reads after checkpoint recovery', async () => {
+  const ctx = await replayContext()
+  const file = { kind: 'path', path: 'output.txt', type: 'file' } as const
+  const worker = task({ ownerId: CHILD, status: 'in_progress', reads: [file] })
+  const writer = task({ id: brandString<TeamTaskId>('task-2'), writes: [file], writeScopes: [file.path] })
+  const current = { ...file, version: 'current' } as const
+  const records = [
+    event('team/task', { version: 3, teamId: TEAM, task: worker }, SessionSeq(0)),
+    event('team/task', { version: 3, teamId: TEAM, task: writer }, SessionSeq(1)),
+    event('team/resource-wait', { teamId: TEAM, request: {
+      taskId: worker.id, revision: 1, reads: [current], writes: [],
+    } }, SessionSeq(2)),
+    event('team/task', { version: 3, teamId: TEAM, task: task({ revision: 2, reads: [current] }) }, SessionSeq(3)),
+  ]
+  const partial = restoreCheckpoint(ctx, {}, restoreLog(records.slice(0, 3)))
+  const full = restoreCheckpoint(ctx, {}, restoreLog(records))
+  expect(restoreCheckpoint(ctx, partial.checkpoint, restoreLog(records))).toEqual(full)
+  expect(full.snapshot.values.agentTeam).toMatchObject({
+    tasks: [{ reads: [current], ready: true }, { resourceBlockedBy: [worker.id], ready: false }],
+    resources: [{ resource: file, waitingReaders: [worker.id], waitingWriters: [writer.id] }],
+  })
+  expect(full.snapshot.values.agentTeam?.resources?.[0]?.resource).not.toHaveProperty('version')
+  const old = restoreCheckpoint(ctx, {}, restoreLog(records.slice(0, 2))).checkpoint['agentTeam']!
+  expect(restoreCheckpoint(ctx, { agentTeam: { ...old, ver: 9 } }, restoreLog(records))).toEqual(full)
+})
+
 it('restores the objective and access history without executing tasks', () => {
   const schedule = { status: 'running', running: 0, limit: 50, revision: 1 } as const
   const saved = project(ROOT, [
@@ -353,7 +379,7 @@ describe('Agent Teams projection events', () => {
       id: TEAM, inheritedEventCount: 0, enabled: false, nextTaskNumber: 2,
       tasks: [task({ revision: 2, status: 'completed', ownerId: CHILD, ownerName: 'reviewer/checker' })],
     })
-    expect(full.checkpoint['agentTeam']!.ver).toBe(9)
+    expect(full.checkpoint['agentTeam']!.ver).toBe(10)
     expect(teamProjectionView(state)).toMatchObject({ enabled: false, tasks: [{ status: 'completed' }] })
   })
 
@@ -379,7 +405,7 @@ describe('Agent Teams projection events', () => {
     const restored = restoreCheckpoint(ctx, checkpoint, restoreLog(records))
     const full = restoreCheckpoint(ctx, {}, restoreLog(records))
     expect(restored).toEqual(full)
-    expect(restored.checkpoint['agentTeam']!.ver).toBe(9)
+    expect(restored.checkpoint['agentTeam']!.ver).toBe(10)
     expect(restored.snapshot.values.agentTeam).toMatchObject({ tasks: [{ ownerName: 'reviewer/checker' }] })
     const invalid = { agentTeam: { ...checkpoint.agentTeam, val: {
       ...checkpoint.agentTeam.val, tasks: [task({ ownerName: 'reviewer' })],

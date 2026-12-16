@@ -622,6 +622,9 @@ describe('Team shared task DAG', () => {
     await expect(ctx.agentTeams.updateTask(lead, { taskId: task.id, expectedRevision: task.revision, action: 'claim' }))
       .rejects.toMatchObject({ code: 'TEAM_RESOURCE_CONFLICT' })
     await ctx.agentTeams.updateTask(lead, { taskId: active.id, expectedRevision: 2, action: 'release' })
+    await expect(ctx.agentTeams.updateTask(lead, { taskId: task.id, expectedRevision: task.revision, action: 'claim' }))
+      .rejects.toMatchObject({ code: 'TEAM_TASK_BLOCKED' })
+    await ctx.agentTeams.updateTask(lead, { taskId: active.id, expectedRevision: 3, action: 'edit', writes: [] })
     const claimed = await ctx.agentTeams.updateTask(lead, { taskId: task.id, expectedRevision: task.revision, action: 'claim' })
     expect(claimed.writeScopeWarnings).toEqual([])
     const finished = await ctx.agentTeams.updateTask(lead, { taskId: task.id, expectedRevision: claimed.revision, action })
@@ -819,6 +822,9 @@ describe('Team shared task DAG', () => {
     expect('ownerId' in unassigned).toBe(false)
     expect('ownerName' in unassigned).toBe(false)
 
+    const narrowed = await ctx.agentTeams.updateTask(lead, {
+      taskId: task.id, expectedRevision: unassigned.revision, action: 'edit', writes: [],
+    })
     const broad = await ctx.agentTeams.createTask(lead, {
       subject: 'broad scope', description: 'broad scope', writeScopes: ['src'],
     })
@@ -842,7 +848,7 @@ describe('Team shared task DAG', () => {
 
     await ctx.agentTeams.updateTask(lead, { taskId: broad.id, expectedRevision: 2, action: 'release' })
     const rootAssigned = await ctx.agentTeams.updateTask(lead, {
-      taskId: task.id, expectedRevision: unassigned.revision, action: 'reassign', owner: lead.id,
+      taskId: task.id, expectedRevision: narrowed.revision, action: 'reassign', owner: lead.id,
     })
     expect(rootAssigned).toMatchObject({ status: 'in_progress', ownerId: lead.id, ownerName: 'lead' })
 
@@ -932,6 +938,171 @@ describe('Task-board persistence', () => {
 })
 
 
+describe('Team resource graph', () => {
+  const left = { kind: 'path', type: 'file', path: 'src/left' } as const
+  const right = { ...left, path: 'src/right' }
+
+  it('uses workspace path identity for reads, dynamic edits and graph queries', async () => {
+    const { ctx, lead } = await setup([])
+    const board = ctx.agentTeams
+    const file = { ...left, path: 'src/file.ts' }
+    const native = { ...left, path: process.platform === 'win32' ? '.\\SRC\\File.ts' : './src/file.ts' }
+    const consumer = await board.createTask(lead, { subject: 'consume', description: 'read', reads: [native] })
+    const producer = await board.createTask(lead, { subject: 'produce', description: 'write', writes: [file] })
+    expect(board.graph(lead, { resource: native }).edges).toEqual([
+      expect.objectContaining({ from: producer.id, to: consumer.id, resource: 'path:src/file.ts' }),
+    ])
+    await board.updateTask(lead, { taskId: producer.id, expectedRevision: 1, action: 'claim' })
+    await board.updateTask(lead, { taskId: producer.id, expectedRevision: 2, action: 'edit', writes: [native, file] })
+    expect(board.listResources(lead)).toMatchObject([{ writers: [producer.id], waitingReaders: [consumer.id] }])
+    expect(board.getTask(lead, consumer.id).resourceBlockedBy).toEqual([producer.id])
+  })
+
+  it('releases only the changed read and admits the writer after the last reader lets go', async () => {
+    const { ctx, lead } = await setup([])
+    const board = ctx.agentTeams
+    const a = await resident(ctx, lead, 'alpha')
+    const b = await resident(ctx, lead, 'beta')
+    const one = await board.createTask(a, { subject: 'A', description: 'A', reads: [left] })
+    const two = await board.createTask(b, { subject: 'B', description: 'B', reads: [right] })
+    await board.updateTask(a, { taskId: one.id, expectedRevision: 1, action: 'claim' })
+    await board.updateTask(b, { taskId: two.id, expectedRevision: 1, action: 'claim' })
+    await board.updateTask(a, { taskId: one.id, expectedRevision: 2, action: 'edit', reads: [left, right] })
+    const write = await board.createTask(lead, { subject: 'W', description: 'W', writes: [right] })
+    expect(write.resourceBlockedBy).toEqual([one.id, two.id])
+    expect(board.graph(a, { resource: right }).edges).toHaveLength(2)
+    await board.updateTask(a, { taskId: one.id, expectedRevision: 3, action: 'edit', reads: [left] })
+    expect(board.getTask(lead, write.id).resourceBlockedBy).toEqual([two.id])
+    expect(board.listResources(b).find(row => row.resource.path === left.path)?.readers).toEqual([one.id])
+    await board.updateTask(b, { taskId: two.id, expectedRevision: 2, action: 'edit', reads: [] })
+    expect(board.getTask(lead, write.id).ready).toBe(true)
+    expect(board.graph(a, { resource: right }).edges).toEqual([])
+    expect(board.listTasks(lead).map(t => t.status)).toEqual(['in_progress', 'in_progress', 'pending'])
+  })
+
+  it('returns newly discovered producer dependencies to the queue with a handoff', async () => {
+    const { ctx, lead } = await setup([])
+    const board = ctx.agentTeams
+    const worker = await resident(ctx, lead, 'assemble')
+    const consumer = await board.createTask(worker, { subject: 'consumer', description: 'assemble', writes: [right] })
+    await board.updateTask(worker, { taskId: consumer.id, expectedRevision: 1, action: 'claim' })
+    const producer = await board.createTask(worker, { subject: 'producer', description: 'generate', writes: [left] })
+    const update = { taskId: consumer.id, expectedRevision: 2, reads: [left] }
+    await expect(board.updateTask(worker, { ...update, action: 'edit' })).rejects.toMatchObject({ code: 'TEAM_RESOURCE_CONFLICT' })
+    expect(board.getTask(worker, consumer.id)).toMatchObject({ reads: [], writes: [right], revision: 2 })
+    expect(board.graph(worker).edges).toMatchObject([{ from: producer.id, to: consumer.id, reason: 'request' }])
+    expect(board.listResources(lead).find(r => r.resource.path === left.path)?.waitingReaders).toEqual([consumer.id])
+    await expect(board.updateTask(lead, { ...update, action: 'yield' })).rejects.toMatchObject({ code: 'TEAM_TASK_UNAUTHORIZED' })
+    const pending = await board.updateTask(worker, { ...update, action: 'yield', output: 'Need generated input' })
+    expect(pending).toMatchObject({
+      status: 'pending', reads: [left], writes: [right], resourceBlockedBy: [producer.id], blockedBy: [], revision: 3, ready: false,
+    })
+    expect(pending.ownerId).toBeUndefined()
+    expect(board.graph(worker).edges).toMatchObject([{ reason: 'produce' }])
+    expect(durable(lead).waits).toEqual([])
+    await expect(board.updateTask(worker, { taskId: consumer.id, action: 'claim', expectedRevision: 3 }))
+      .rejects.toMatchObject({ code: 'TEAM_TASK_BLOCKED' })
+    await board.updateTask(lead, { action: 'claim', taskId: producer.id, expectedRevision: 1 })
+    await board.updateTask(lead, { action: 'complete', taskId: producer.id, expectedRevision: 2 })
+    expect(board.getTask(worker, consumer.id)).toMatchObject({ ready: true, output: 'Need generated input' })
+  })
+
+  it('previews and applies only whole checked sets of pending revisions', async () => {
+    const { ctx, lead } = await setup([])
+    const board = ctx.agentTeams
+    const worker = await resident(ctx, lead, 'planner')
+    const first = await board.createTask(worker, { subject: 'one', description: 'one', writeScopes: ['src'] })
+    const second = await board.createTask(worker, { subject: 'two', description: 'two', writeScopes: ['src'] })
+    const changes = [
+      { taskId: first.id, expectedRevision: 1, writes: [left] },
+      { taskId: second.id, expectedRevision: 1, writes: [right] },
+    ]
+    const before = durable(lead)
+    expect(await board.planGraph(worker, { changes })).toMatchObject({
+      applied: false, gainedReady: [second.id], before: { ready: 1 }, after: { ready: 2 },
+    })
+    await expect(board.planGraph(worker, { changes, apply: true })).rejects.toMatchObject({ code: 'TEAM_LEAD_REQUIRED' })
+    await expect(board.planGraph(lead, { changes: [changes[0]!, { ...changes[1]!, expectedRevision: 9 }], apply: true }))
+      .rejects.toMatchObject({ code: 'TEAM_TASK_STALE_REVISION' })
+    await expect(board.planGraph(lead, { changes: [changes[0]!, changes[0]!], apply: true }))
+      .rejects.toMatchObject({ code: 'TEAM_INVALID_ARGUMENT' })
+    expect(durable(lead)).toEqual(before)
+    expect(await board.planGraph(lead, { changes, apply: true })).toMatchObject({ applied: true, after: { ready: 2 } })
+    expect(board.listTasks(worker).map(t => t.revision)).toEqual([2, 2])
+    await board.updateTask(worker, { taskId: first.id, expectedRevision: 2, action: 'claim' })
+    const live = [{ ...changes[0]!, expectedRevision: 3, writes: [right] }]
+    expect(await board.planGraph(lead, { changes: live })).toMatchObject({ applied: false, after: { running: 0 } })
+    await expect(board.planGraph(lead, { changes: live, apply: true })).rejects.toMatchObject({ code: 'TEAM_TASK_BLOCKED' })
+    expect(board.getTask(worker, first.id)).toMatchObject({ status: 'in_progress', writes: [left], revision: 3 })
+  })
+
+  it('reports a loop created by a later pending edit while a worker is waiting', async () => {
+    const { ctx, lead } = await setup([])
+    const board = ctx.agentTeams
+    const worker = await resident(ctx, lead, 'worker')
+    const active = await board.createTask(worker, { subject: 'A', description: 'A', writes: [left] })
+    await board.updateTask(worker, { taskId: active.id, action: 'claim', expectedRevision: 1 })
+    const producer = await board.createTask(lead, { subject: 'B', description: 'B', writes: [right] })
+    const notice = vi.spyOn(lead, 'steer')
+    await expect(board.updateTask(worker, { taskId: active.id, action: 'edit', expectedRevision: 2, reads: [right] }))
+      .rejects.toMatchObject({ code: 'TEAM_RESOURCE_CONFLICT' })
+    expect(notice).not.toHaveBeenCalled()
+    const edit = { taskId: producer.id, action: 'edit', reads: [left] } as const
+    await board.updateTask(lead, { ...edit, expectedRevision: 1 })
+    await board.updateTask(lead, { ...edit, expectedRevision: 2, description: 'more details' })
+    expect(notice).toHaveBeenCalledTimes(1)
+    await board.updateTask(lead, { ...edit, expectedRevision: 3, reads: [] })
+    expect(board.graph(lead).summary.cycles).toBe(0)
+    await board.updateTask(lead, { ...edit, expectedRevision: 4 })
+    expect(notice).toHaveBeenCalledTimes(2)
+  })
+
+  it('alerts the Lead once when two readers try to upgrade and clears the loop after a withdrawal', async () => {
+    const { ctx, lead } = await setup([])
+    const board = ctx.agentTeams
+    const alpha = await resident(ctx, lead, 'alpha')
+    const beta = await resident(ctx, lead, 'beta')
+    const claim = async (worker: Agent) => {
+      const task = await board.createTask(worker, { subject: 'read', description: 'read', reads: [left] })
+      await board.updateTask(worker, { taskId: task.id, action: 'claim', expectedRevision: 1 })
+      return { taskId: task.id, action: 'edit', expectedRevision: 2, writes: [left] } as const
+    }
+    const a = await claim(alpha)
+    const b = await claim(beta)
+    const notice = vi.spyOn(lead, 'steer')
+    await expect(board.updateTask(alpha, a)).rejects.toMatchObject({ code: 'TEAM_RESOURCE_CONFLICT' })
+    expect(notice).not.toHaveBeenCalled()
+    await expect(board.updateTask(beta, b)).rejects.toMatchObject({ code: 'TEAM_RESOURCE_CONFLICT' })
+    await expect(board.updateTask(beta, b)).rejects.toMatchObject({ code: 'TEAM_RESOURCE_CONFLICT' })
+    expect(notice).toHaveBeenCalledTimes(1)
+    expect(board.graph(lead).summary.cycles).toBe(1)
+    await board.updateTask(beta, { ...b, reads: [], writes: [] })
+    expect(board.graph(lead).summary.cycles).toBe(0)
+    await board.updateTask(alpha, a)
+    expect(board.listResources(lead)[0]).toMatchObject({ writers: [a.taskId], readers: [], waitingWriters: [] })
+  })
+
+  it('reports inferred cycles to the Lead and refills a slot after changing one read version', async () => {
+    const { ctx, lead } = await setup(['hang'])
+    const board = ctx.agentTeams
+    const a = await board.createTask(lead, { subject: 'a', description: 'a', reads: [right], writes: [left] })
+    const b = await board.createTask(lead, { subject: 'b', description: 'b', reads: [left], writes: [right] })
+    await board.schedule(lead, 'start')
+    await vi.waitFor(async () => {
+      const status = await board.schedule(lead, 'status')
+      expect(status).toMatchObject({ status: 'blocked', running: 0 })
+      expect(status.reason).toContain('Resource cycle')
+    })
+    const unchanged = [{ taskId: a.id, expectedRevision: 1, reads: [right] }]
+    await expect(board.planGraph(lead, { changes: unchanged, apply: true })).rejects.toMatchObject({ code: 'TEAM_TASK_DEPENDENCY_CYCLE' })
+    const changes = [{ taskId: a.id, expectedRevision: 1, reads: [{ ...right, version: 'current' as const }] }]
+    expect(await board.planGraph(lead, { changes, apply: true })).toMatchObject({ before: { cycles: 1 }, after: { cycles: 0 } })
+    await vi.waitFor(() => { expect(board.getTask(lead, a.id).status).toBe('in_progress') })
+    expect(board.getTask(lead, b.id)).toMatchObject({ status: 'pending', resourceBlockedBy: [a.id] })
+    await board.schedule(lead, 'pause')
+  })
+})
+
 describe('Team worker updates', () => {
   it('returns a paused assignment to the queue with its output and releases all grants', async () => {
     const { ctx, lead } = await setup([])
@@ -993,7 +1164,7 @@ describe('Team automatic dispatch', () => {
     await expect(board.schedule(lead, 'start', undefined, 'Ship', ['design', ' design ']))
       .rejects.toMatchObject({ code: 'TEAM_INVALID_ARGUMENT' })
     await board.schedule(lead, 'start', undefined, 'Ship', ['design', 'delivery'])
-    await vi.waitFor(() => expect(board.listTasks(lead).every(t => t.status === 'in_progress')).toBe(true))
+    await vi.waitFor(() => { expect(board.listTasks(lead).every(t => t.status === 'in_progress')).toBe(true) })
     const child = await waitRunning(ctx, board.getTask(lead, tasks[0]!.id).ownerId!)
     expect(ctx.subagents.namesOf(child).self).toBe(board.getTask(lead, tasks[0]!.id).ownerName)
     expect(ctx.subagents.namesOf(child).self).toMatch(/^agent-\d+$/u)
@@ -1071,18 +1242,18 @@ describe('Team automatic dispatch', () => {
     const b = await board.createTask(lead, { subject: 'b', description: 'second', writeScopes: ['src'] })
     await expect(board.schedule(lead, 'start', undefined, '  ')).rejects.toMatchObject({ code: 'TEAM_INVALID_ARGUMENT' })
     await board.schedule(lead, 'start', undefined, 'Ship both modules')
-    await vi.waitFor(() => expect(board.getTask(lead, a.id).status).toBe('in_progress'))
+    await vi.waitFor(() => { expect(board.getTask(lead, a.id).status).toBe('in_progress') })
     const child = await waitRunning(ctx, board.getTask(lead, a.id).ownerId!)
     expect(await board.schedule(child, 'status')).toMatchObject({
       goal: 'Ship both modules', running: 1, available: 49, ready: 0, resourceBlocked: 1,
       hotspots: [{ resource: 'path:src', writers: [a.id, b.id] }],
     })
     const pressure = () => info.mock.calls.filter(([line]) => typeof line === 'string' && line.startsWith('team/pressure '))
-    await vi.waitFor(() => expect(pressure()).toHaveLength(1))
+    await vi.waitFor(() => { expect(pressure()).toHaveLength(1) })
     await board.updateTask(lead, { taskId: b.id, expectedRevision: 1, action: 'edit', description: 'other module' })
     await board.updateTask(lead, { taskId: b.id, expectedRevision: 2, action: 'edit', writeScopes: ['src/b'] })
     await board.updateTask(child, { taskId: a.id, expectedRevision: 3, action: 'edit', writeScopes: ['src/a'] })
-    await vi.waitFor(() => expect(board.getTask(lead, b.id).status).toBe('in_progress'))
+    await vi.waitFor(() => { expect(board.getTask(lead, b.id).status).toBe('in_progress') })
     expect(await board.schedule(lead, 'status')).toMatchObject({ running: 2, resourceBlocked: 0, hotspots: [] })
     expect(board.listTasks(lead)).toHaveLength(2)
     expect(await board.schedule(lead, 'pause')).toMatchObject({ goal: 'Ship both modules' })
@@ -1094,7 +1265,7 @@ describe('Team automatic dispatch', () => {
     const a = await board.createTask(lead, { subject: 'first', description: 'first', writeScopes: [] })
     const b = await board.createTask(lead, { subject: 'next', description: 'next', blockedBy: [a.id], writeScopes: [] })
     await board.schedule(lead, 'start')
-    await vi.waitFor(() => expect(board.getTask(lead, a.id).status).toBe('in_progress'))
+    await vi.waitFor(() => { expect(board.getTask(lead, a.id).status).toBe('in_progress') })
     const child = await waitRunning(ctx, board.getTask(lead, a.id).ownerId!)
     const idle = await resident(ctx, lead, 'idle-view')
     let departed = false
@@ -1105,7 +1276,7 @@ describe('Team automatic dispatch', () => {
     }, { global: true })
     try {
       await board.updateTask(lead, { taskId: a.id, action: 'complete', expectedRevision: 3 })
-      await vi.waitFor(() => expect(board.getTask(lead, b.id)).toMatchObject({ status: 'in_progress', revision: 5 }))
+      await vi.waitFor(() => { expect(board.getTask(lead, b.id)).toMatchObject({ status: 'in_progress', revision: 5 }) })
       expect(departed).toBe(true)
       expect(board.getTask(lead, b.id).ownerId).not.toBe(child.id)
       expect((await board.schedule(lead, 'status')).status).toBe('running')
@@ -1128,7 +1299,9 @@ describe('Team automatic dispatch', () => {
       .mockResolvedValueOnce(false)
     await board.schedule(lead, 'start')
     await vi.waitFor(async () => {
-      expect(await board.schedule(lead, 'status')).toMatchObject({ status: 'paused', reason: expect.stringContaining('unconfirmed') })
+      const paused = await board.schedule(lead, 'status')
+      expect(paused.status).toBe('paused')
+      expect(paused.reason).toContain('unconfirmed')
     })
     expect(save).toHaveBeenCalledTimes(3)
     expect(board.listTasks(lead).map(t => t.status)).toEqual(['dispatching', 'dispatching', 'dispatching'])
@@ -1139,7 +1312,7 @@ describe('Team automatic dispatch', () => {
     const { ctx, lead, adapter } = await setup(Array.from({ length: 50 }, () => 'hang' as const))
     const board = ctx.agentTeams
     for (let i = 0; i < 51; i++) {
-      await board.createTask(lead, { subject: 'Reader ' + i, description: 'Inspect independently',
+      await board.createTask(lead, { subject: 'Reader ' + String(i), description: 'Inspect independently',
         reads: [{ kind: 'path', type: 'file', path: 'shared.ts' }], writes: [] })
     }
     await board.schedule(lead, 'start')
@@ -1170,7 +1343,7 @@ describe('Team automatic dispatch', () => {
     await board.updateTask(lead, { action: 'set_dependencies', taskId: a!.id, expectedRevision: 3, blockedBy: [b!.id] })
     const prefix = 'team/dependency-change '
     const records = info.mock.calls.flatMap(([line]) =>
-      typeof line === 'string' && line.startsWith(prefix) ? [JSON.parse(line.slice(prefix.length))] : [])
+      typeof line === 'string' && line.startsWith(prefix) ? [JSON.parse(line.slice(prefix.length)) as Record<string, unknown>] : [])
     expect(records).toMatchObject([
       { actorId: lead.id, taskId: a!.id, outcome: 'conflict', conflicts: [{ taskId: b!.id }] },
       { outcome: 'applied', revision: 3, before: { reads: [file] }, requested: { writes: [file] } },
@@ -1183,15 +1356,15 @@ describe('Team automatic dispatch', () => {
     const board = ctx.agentTeams
     const a = await board.createTask(lead, { subject: 'a', description: 'initial', reads: [], writes: [] })
     await board.schedule(lead, 'start')
-    await vi.waitFor(() => expect(board.getTask(lead, a.id).status).toBe('in_progress'))
+    await vi.waitFor(() => { expect(board.getTask(lead, a.id).status).toBe('in_progress') })
     const child = await waitRunning(ctx, board.getTask(lead, a.id).ownerId!)
     await expect(board.schedule(child, 'pause')).rejects.toMatchObject({ code: 'TEAM_LEAD_REQUIRED' })
     const b = await board.createTask(child, { subject: 'b', description: 'split', parentTaskId: a.id, reads: [], writes: [] })
     const c = await board.createTask(child, { subject: 'c', description: 'later', blockedBy: [a.id], reads: [], writes: [] })
-    await vi.waitFor(() => expect(board.getTask(lead, b.id)).toMatchObject({ status: 'in_progress', createdBy: child.id, parentTaskId: a.id }))
+    await vi.waitFor(() => { expect(board.getTask(lead, b.id)).toMatchObject({ status: 'in_progress', createdBy: child.id, parentTaskId: a.id }) })
     expect(board.getTask(lead, c.id).ready).toBe(false)
     await board.updateTask(child, { action: 'complete', taskId: a.id, expectedRevision: 3 })
-    await vi.waitFor(() => expect(board.getTask(lead, c.id).status).toBe('in_progress'))
+    await vi.waitFor(() => { expect(board.getTask(lead, c.id).status).toBe('in_progress') })
     await board.schedule(lead, 'pause')
   })
 
@@ -1225,7 +1398,7 @@ describe('Team automatic dispatch', () => {
     })
     await board.schedule(lead, 'start')
     expect((await board.wait(lead, SIGNAL)).status).toBe('paused')
-    await vi.waitFor(async () => expect((await board.schedule(lead, 'status')).reason).toContain('not confirmed'))
+    await vi.waitFor(async () => { expect((await board.schedule(lead, 'status')).reason).toContain('not confirmed') })
     await board.updateTask(lead, { taskId: task.id, action: 'delete', expectedRevision: board.getTask(lead, task.id).revision })
     await board.schedule(lead, 'resume')
     expect((await board.wait(lead, SIGNAL)).status).toBe('review')
@@ -1235,11 +1408,11 @@ describe('Team automatic dispatch', () => {
     const { ctx, lead } = await setup(['hang'])
     const board = ctx.agentTeams
     await board.schedule(lead, 'start')
-    await vi.waitFor(async () => expect((await board.schedule(lead, 'status')).status).toBe('review'))
+    await vi.waitFor(async () => { expect((await board.schedule(lead, 'status')).status).toBe('review') })
     const { revision } = await board.schedule(lead, 'status')
     const task = await board.createTask(lead, { subject: 'Late work', description: 'new', reads: [], writes: [] })
     await expect(board.schedule(lead, 'finish', revision)).rejects.toMatchObject({ code: 'TEAM_TASK_BLOCKED' })
-    await vi.waitFor(() => expect(board.getTask(lead, task.id).status).toBe('in_progress'))
+    await vi.waitFor(() => { expect(board.getTask(lead, task.id).status).toBe('in_progress') })
     await board.schedule(lead, 'pause')
   })
 
@@ -1247,9 +1420,9 @@ describe('Team automatic dispatch', () => {
     const { ctx, lead, adapter } = await setup([textResponse('Unable to finish')])
     const task = await ctx.agentTeams.createTask(lead, { subject: 'Worker', description: 'run', writeScopes: ['src'] })
     await ctx.agentTeams.schedule(lead, 'start')
-    await vi.waitFor(() => expect(ctx.agentTeams.getTask(lead, task.id).status).toBe('failed'))
+    await vi.waitFor(() => { expect(ctx.agentTeams.getTask(lead, task.id).status).toBe('failed') })
     expect(ctx.agentTeams.listResources(lead)[0]?.writers).toEqual([])
-    await vi.waitFor(async () => expect((await ctx.agentTeams.schedule(lead, 'status')).status).toBe('blocked'))
+    await vi.waitFor(async () => { expect((await ctx.agentTeams.schedule(lead, 'status')).status).toBe('blocked') })
     expect(adapter.requests.map(request => request.sessionId)).not.toContain(lead.id)
     expect(lead.inbox.nextStep).toHaveLength(0)
   })

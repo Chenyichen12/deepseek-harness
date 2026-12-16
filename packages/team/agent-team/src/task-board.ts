@@ -4,6 +4,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-subagent'
+import { DependencyIndex } from './graph/dependencies.ts'
+import { TaskResourceGraph } from './graph/index.ts'
 import { TeamError } from './error.ts'
 import type { TeamJournal } from './journal.ts'
 import type { TeamState } from './projection.ts'
@@ -13,13 +15,19 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { TeamTaskId } from './types.ts'
 import type {
   CreateTeamTaskRequest,
+  TeamGraphQuery,
+  TeamGraphView,
+  TeamGraphPlan,
+  TeamGraphResult,
+  TeamGraphChange,
+  TeamConflict,
   TeamTaskSnapshot,
   TeamTaskView,
   UpdateTeamTaskRequest,
 } from './types.ts'
-import { projectTaskView, taskReady } from './task-view.ts'
+import { projectTaskView, explicitPrerequisitesMet } from './task-view.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { access, conflicts, holds, waitCycle } from './resources.ts'
+import { access, holds } from './resources.ts'
 import { requiredText } from './validation.ts'
 
 function declarationsForWorkspace(input: Parameters<typeof access>[0]) {
@@ -27,6 +35,14 @@ function declarationsForWorkspace(input: Parameters<typeof access>[0]) {
   if (process.platform !== 'win32') return result
   for (const value of [...result.reads, ...result.writes]) value.path = value.path.toLowerCase()
   return access(result)
+}
+
+function replaceAccess(current: TeamTaskSnapshot, request: TeamGraphChange & { writeScopes?: readonly string[] }) {
+  const grant = declarationsForWorkspace({
+    reads: request.reads ?? current.reads ?? [],
+    writes: request.writes ?? (request.writeScopes ? access(request).writes : access(current).writes),
+  })
+  return { ...grant, writeScopes: grant.writes.map(r => r.path) }
 }
 
 const TASK_GRAPH_ERROR_CODES: Record<TeamTaskGraphViolation, string> = {
@@ -38,6 +54,7 @@ const TASK_GRAPH_ERROR_CODES: Record<TeamTaskGraphViolation, string> = {
 /** Owns Team task limits, authorization, transitions, and derived views. */
 export class TeamTaskBoard {
   private readonly reported = new WeakMap<TeamTaskSnapshot, string>()
+  private readonly waitCycles = new WeakMap<Agent, Set<string>>()
 
   /**
    * @param ctx - subagent discovery for task assignees.
@@ -97,7 +114,7 @@ export class TeamTaskBoard {
       // The transaction queue may outlive its caller.
       this.ctx.subagents.rootOf(caller)
       await this.journal.appendAndFlush(root, task)
-      return projectTaskView(state, task)
+      return this.committedView(root, task)
     })
   }
 
@@ -121,9 +138,72 @@ export class TeamTaskBoard {
    */
   list(root: Agent): TeamTaskView[] {
     const state = this.state(root)
+    const graph = new DependencyIndex(state.tasks, state.waits)
     return state.tasks
       .filter(task => task.status !== 'deleted')
-      .map(task => projectTaskView(state, task))
+      .map(task => projectTaskView(state, task, graph))
+  }
+
+  /** Inspect the same ordering constraints used for admission.
+   * @param root - owner of the board.
+   * @param query - optional focus and page.
+   * @param threshold - configured hotspot threshold.
+   * @returns a detached graph page.
+   */
+  graph(root: Agent, query: TeamGraphQuery, threshold: number): TeamGraphView {
+    const graph = new TaskResourceGraph(this.state(root), threshold)
+    if (!query.resource) return graph.inspect(query)
+    const [resource] = declarationsForWorkspace({ reads: [query.resource] }).reads
+    if (!resource) throw new TeamError('Specify a resource', 'TEAM_INVALID_ARGUMENT')
+    return graph.inspect({ ...query, resource })
+  }
+
+  /** Validate all replacements before publishing any of them under the dispatch lock.
+   * @param caller - live teammate, or the Lead for writes.
+   * @param root - exact tree root.
+   * @param plan - proposed changes, previewed unless explicitly applied.
+   * @param threshold - configured hotspot threshold.
+   * @param signal - optional cancellation before publication.
+   * @returns the readiness change predicted at this revision.
+   */
+  async plan(caller: Agent, root: Agent, plan: TeamGraphPlan, threshold: number, signal?: AbortSignal): Promise<TeamGraphResult> {
+    return this.journal.transact(root.id, async () => {
+      signal?.throwIfAborted()
+      this.ctx.subagents.rootOf(caller)
+      const state = this.state(root)
+      if (plan.apply && caller !== root) throw new TeamError('Only the Lead can apply graph changes', 'TEAM_LEAD_REQUIRED')
+      if (!plan.changes.length) throw new TeamError('Provide at least one graph change', 'TEAM_INVALID_ARGUMENT')
+      const graph = new TaskResourceGraph(state, threshold)
+      const changes = new Map<TeamTaskId, TeamTaskSnapshot>()
+      for (const change of plan.changes) {
+        const id = change.taskId
+        if (changes.has(id) || (change.reads === undefined && change.writes === undefined && change.description === undefined)) {
+          throw new TeamError('Supply one replacement per task with reads, writes or description', 'TEAM_INVALID_ARGUMENT')
+        }
+        const task = graph.index.task(id)
+        if (task.revision !== change.expectedRevision) throw new TeamError('Read the latest revision of ' + id, 'TEAM_TASK_STALE_REVISION')
+        if (task.status !== 'pending' && (plan.apply || task.status !== 'in_progress')) {
+          throw new TeamError('Only pending tasks can be rewritten. Ask active owners to yield safely.', 'TEAM_TASK_BLOCKED')
+        }
+        changes.set(id, {
+          ...this.withoutOwner(task), ...replaceAccess(task, change), status: 'pending', revision: task.revision + 1,
+          ...(change.description !== undefined && { description: requiredText(change.description, 'description', 16_384) }),
+        })
+      }
+      const result = graph.preview(changes)
+      if (!plan.apply) return result
+      if (result.cyclicTasks.some(id => changes.has(id))) {
+        throw new TeamError('Resolve the resource cycle before applying changes to ' + result.cyclicTasks.join(', '), 'TEAM_TASK_DEPENDENCY_CYCLE')
+      }
+      await this.journal.appendAndFlush(root, [...changes.values()])
+      for (const [id, task] of changes) {
+        this.ctx.logger.info('team/dependency-change ' + JSON.stringify({
+          teamId: state.id, taskId: id, actorId: caller.id, action: 'plan', outcome: 'applied',
+          revision: task.revision, before: access(graph.index.task(id)), requested: access(task),
+        }))
+      }
+      return { ...result, applied: true }
+    })
   }
 
   /**
@@ -161,8 +241,8 @@ export class TeamTaskBoard {
       const authorizeOwner = (): void => {
         if (!lead && !owner) throw new TeamError('task mutation requires its owner or Team Lead', 'TEAM_TASK_UNAUTHORIZED')
       }
-      if (request.output !== undefined && !['edit', 'complete', 'set_dependencies'].includes(request.action)) {
-        throw new TeamError('output requires edit, complete or set_dependencies', 'TEAM_INVALID_ARGUMENT')
+      if (request.output !== undefined && !['edit', 'yield', 'complete', 'set_dependencies'].includes(request.action)) {
+        throw new TeamError('output requires edit, yield, complete or set_dependencies', 'TEAM_INVALID_ARGUMENT')
       }
       let next: TeamTaskSnapshot
       switch (request.action) {
@@ -173,7 +253,7 @@ export class TeamTaskBoard {
           if (current.status !== 'pending') {
             throw new TeamError(`team task "${current.id}" is ${current.status}; claim requires pending`, 'TEAM_TASK_BLOCKED')
           }
-          if (!taskReady(state, current)) {
+          if (!explicitPrerequisitesMet(state, current)) {
             throw new TeamError(`team task "${current.id}" has unfinished dependencies; complete them before claiming`, 'TEAM_TASK_BLOCKED')
           }
           const name = this.ctx.subagents.namesOf(caller).self
@@ -186,6 +266,12 @@ export class TeamTaskBoard {
           if (!holds(current)) throw new TeamError('only an in-progress task can be released', 'TEAM_TASK_INVALID_TRANSITION')
           next = this.withoutOwner({ ...current, status: 'pending' })
           break
+        case 'yield':
+          if (!owner || current.status !== 'in_progress') {
+            throw new TeamError('Only the active owner can yield a task', 'TEAM_TASK_UNAUTHORIZED')
+          }
+          next = { ...this.withoutOwner(current), ...replaceAccess(current, request), status: 'pending' }
+          break
         case 'edit': {
           authorizeOwner()
           if (request.output === undefined && request.phase === undefined &&
@@ -193,10 +279,6 @@ export class TeamTaskBoard {
             request.writeScopes === undefined && request.reads === undefined && request.writes === undefined) {
             throw new TeamError('task edit requires changed text, phase, output or resources', 'TEAM_INVALID_ARGUMENT')
           }
-          const declarations = declarationsForWorkspace({
-            reads: request.reads ?? current.reads ?? [],
-            writes: request.writes ?? (request.writeScopes ? access(request).writes : access(current).writes),
-          })
           next = {
             ...current,
             ...(request.phase !== undefined && { phase: requiredText(request.phase, 'phase', 200) }),
@@ -204,8 +286,7 @@ export class TeamTaskBoard {
             ...request.description === undefined
               ? {}
               : { description: requiredText(request.description, 'description', 16_384) },
-            ...declarations,
-            writeScopes: declarations.writes.map(r => r.path),
+            ...replaceAccess(current, request),
           }
           break
         }
@@ -213,7 +294,7 @@ export class TeamTaskBoard {
           authorizeOwner()
           if (request.blockedBy === undefined) throw new TeamError('set_dependencies requires blocked_by', 'TEAM_INVALID_ARGUMENT')
           next = { ...current, blockedBy: this.dependencies(request.blockedBy, state, current.id) }
-          if (holds(current) && !taskReady(state, next)) {
+          if (holds(current) && !explicitPrerequisitesMet(state, next)) {
             if (!owner) throw new TeamError('Ask the worker to stop and yield with set_dependencies', 'TEAM_TASK_BLOCKED')
             next = this.withoutOwner({ ...next, status: 'pending' })
           }
@@ -222,7 +303,7 @@ export class TeamTaskBoard {
           if (!owner || lead) throw new TeamError('Only the assigned worker can escalate a resource wait', 'TEAM_TASK_UNAUTHORIZED')
           const reason = requiredText(request.description ?? '', 'description', 16_384)
           const wait = state.waits?.find(w => w.taskId === current.id && w.revision === current.revision)
-          const blockers = wait ? conflicts({ ...current, ...wait }, state.tasks.filter(holds)) : []
+          const blockers = wait ? new DependencyIndex(state.tasks, state.waits).conflicts(current, { ...current, ...wait }) : []
           if (!blockers.length) {
             throw new TeamError('No unresolved resource wait. Retry the requested edit if needed.', 'TEAM_TASK_INVALID_TRANSITION')
           }
@@ -242,7 +323,7 @@ export class TeamTaskBoard {
         case 'complete':
           authorizeOwner()
           if (current.status !== 'in_progress') throw new TeamError('only an in-progress task can complete', 'TEAM_TASK_INVALID_TRANSITION')
-          if (!taskReady(state, current)) throw new TeamError('Resolve unfinished dependencies before completion', 'TEAM_TASK_BLOCKED')
+          if (!explicitPrerequisitesMet(state, current)) throw new TeamError('Resolve unfinished dependencies before completion', 'TEAM_TASK_BLOCKED')
           next = { ...current, status: 'completed' }
           break
         case 'reopen':
@@ -262,7 +343,7 @@ export class TeamTaskBoard {
             next = this.withoutOwner({ ...current, status: 'pending' })
             break
           }
-          if (!taskReady(state, current)) throw new TeamError(`team task "${current.id}" is blocked`, 'TEAM_TASK_BLOCKED')
+          if (!explicitPrerequisitesMet(state, current)) throw new TeamError(`team task "${current.id}" is blocked`, 'TEAM_TASK_BLOCKED')
           next = { ...this.withoutOwner(current), status: 'in_progress', ...await this.resolveAssignee(root, request.owner, signal) }
           break
         }
@@ -286,10 +367,10 @@ export class TeamTaskBoard {
         revision: current.revision + 1,
       }
       this.assertTaskGraph(state, task)
-      const dependencyChange = request.action === 'set_dependencies' || (request.action === 'edit' &&
+      const dependencyChange = request.action === 'yield' || request.action === 'set_dependencies' || (request.action === 'edit' &&
         (request.reads !== undefined || request.writes !== undefined || request.writeScopes !== undefined))
       const actor = this.ctx.subagents.namesOf(caller).self
-      const logChange = (outcome: 'applied' | 'conflict' | 'unconfirmed', blockers: ReturnType<typeof conflicts> = []) => {
+      const logChange = (outcome: 'applied' | 'conflict' | 'unconfirmed', blockers: TeamConflict[] = []) => {
         if (!dependencyChange) return
         this.ctx.logger.info('team/dependency-change ' + JSON.stringify({
           teamId: state.id, taskId: task.id, actorId: caller.id, actor,
@@ -301,7 +382,11 @@ export class TeamTaskBoard {
         }))
       }
       if (holds(task) && (request.action === 'claim' || request.action === 'reassign' || request.action === 'edit')) {
-        const blocked = conflicts(task, state.tasks.filter(holds))
+        const graph = new DependencyIndex(state.tasks, state.waits)
+        const blocked = request.action === 'edit' ? graph.conflicts(current, task) : graph.holders.conflicts(task)
+        if (!blocked.length && current.status === 'pending' && graph.unmet(current.id).length) {
+          throw new TeamError('Unfinished resource prerequisites: ' + graph.unmet(current.id).join(', '), 'TEAM_TASK_BLOCKED')
+        }
         if (blocked.length && request.action === 'edit' && current.status === 'in_progress') {
           signal?.throwIfAborted()
           this.ctx.subagents.rootOf(caller)
@@ -310,20 +395,16 @@ export class TeamTaskBoard {
           root.session.append('team/resource-wait', { teamId: state.id, request: wait })
           if (!await this.ctx.sessions.flush(root.session)) throw new TeamError('Check resource wait status', 'TEAM_TASK_PERSISTENCE_UNCONFIRMED')
           const latest = this.journal.state(root)
-          const cycle = waitCycle(wait, latest.waits ?? [], latest.tasks)
-          const cycleKey = JSON.stringify(cycle.map(t => [t.id, t.revision]).sort())
-          if (cycle.length && this.reported.get(current) !== cycleKey) {
-            for (const participant of cycle) this.reported.set(participant, cycleKey)
-            const text = 'Resource wait cycle: ' + cycle.map(t => t.id).join(' → ') +
-              '. Coordinate with send_message. The last requester should stop work safely and release before retrying.'
-            for (const id of new Set([root.id, ...cycle.flatMap(t => t.ownerId ? [t.ownerId] : [])])) {
-              this.ctx.agents.get(id)?.steer(createUserMessage({
-                source: { kind: 'team-notice', teamId: state.id }, content: [{ type: 'text', text }],
-              }))
-            }
-          }
+          const changed = new DependencyIndex(latest.tasks, latest.waits)
+          this.notifyWaitCycles(root, latest, changed)
         }
-        if (blocked.length) throw new TeamError(JSON.stringify({ conflicts: blocked, next: 'Coordinate via send_message. Retry after release or escalate with a description if negotiation fails.' }), 'TEAM_RESOURCE_CONFLICT')
+        if (blocked.length) {
+          const planned = blocked.some(b => !holds(graph.task(b.taskId)))
+          const next = planned
+            ? 'Stop safely and yield with the updated declarations and output so the prerequisite can run.'
+            : 'Coordinate via send_message. Retry after release or escalate with a description if negotiation fails.'
+          throw new TeamError(JSON.stringify({ conflicts: blocked, next }), 'TEAM_RESOURCE_CONFLICT')
+        }
       }
       signal?.throwIfAborted()
       // Queueing and assignee discovery may outlive the caller.
@@ -335,8 +416,40 @@ export class TeamTaskBoard {
         throw error
       }
       logChange('applied')
-      return projectTaskView(this.journal.state(root), task)
+      return this.committedView(root, task)
     })
+  }
+
+  private committedView(root: Agent, task: TeamTaskSnapshot): TeamTaskView {
+    const state = this.journal.state(root)
+    const graph = new DependencyIndex(state.tasks, state.waits)
+    this.notifyWaitCycles(root, state, graph)
+    return projectTaskView(state, task, graph)
+  }
+
+  /** A pending task's edit can close a loop with an earlier denied worker request. */
+  private notifyWaitCycles(root: Agent, state: TeamState, graph: DependencyIndex) {
+    if (!state.waits?.length) {
+      this.waitCycles.delete(root)
+      return
+    }
+    const previous = this.waitCycles.get(root)
+    const current = new Set<string>()
+    for (const members of graph.cycles()) {
+      const cycle = members.map(id => graph.task(id))
+      if (!cycle.some(holds)) continue
+      const key = JSON.stringify(members)
+      current.add(key)
+      if (previous?.has(key)) continue
+      const text = 'Resource wait cycle among ' + members.join(', ') +
+        '. Inspect team_graph and coordinate with send_message. Stop safely before yielding with revised declarations.'
+      for (const id of new Set([root.id, ...cycle.flatMap(t => t.ownerId ? [t.ownerId] : [])])) {
+        this.ctx.agents.get(id)?.steer(createUserMessage({
+          source: { kind: 'team-notice', teamId: state.id }, content: [{ type: 'text', text }],
+        }))
+      }
+    }
+    this.waitCycles.set(root, current)
   }
 
   /** Resolve a task owner through the same durable tree used by Agent discovery. */

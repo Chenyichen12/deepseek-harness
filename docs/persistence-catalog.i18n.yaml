@@ -9,8 +9,8 @@
   en: 1387c4505dde2faf
   zh: 48570fa1c13d6910
 /session-persistence-event-catalog/persistence-type-fingerprints:
-  en: b7353ca32c052d33
-  zh: 737a403b262ed9c0
+  en: 9c7741315154f66c
+  zh: de2f310ed3427670
 /session-persistence-event-catalog/event-envelope:
   en: dca22aee6198fb9f
   zh: af68e3e4c44ee5c7
@@ -471,8 +471,11 @@
   en: 32bea85c24c54dc6
   zh: 32bea85c24c54dc6
 /session-persistence-event-catalog/resolved-persistence-types/cua-inputs-released:
-  en: 41141c29ec14954f
-  zh: 41141c29ec14954f
+  en: 82f0c90fc233338d
+  zh: 82f0c90fc233338d
+/session-persistence-event-catalog/resolved-persistence-types/current:
+  en: 5c8cd7d92356b324
+  zh: 5c8cd7d92356b324
 /session-persistence-event-catalog/resolved-persistence-types/danger-full-access:
   en: f7c17b7b2874f5f4
   zh: f7c17b7b2874f5f4
@@ -1380,20 +1383,26 @@
   en: 3194b61d0003f22d
   zh: 769c51598c7d49c3
 /session-persistence-event-catalog/resolved-persistence-types/teamresource:
-  en: 61e52d815ba4b58c
-  zh: b41b266438868c91
+  en: 0a90c6e10acf2bd8
+  zh: b89c18109ae82a3e
+/session-persistence-event-catalog/resolved-persistence-types/teamresourceread:
+  en: 18538c6306898e99
+  zh: c310b750a4d93a95
+/session-persistence-event-catalog/resolved-persistence-types/teamresourceread~2:
+  en: cb08f93a14f0bf5b
+  zh: e69ac1139cc55a0b
 /session-persistence-event-catalog/resolved-persistence-types/teamresourcewait:
-  en: 08b96ec605a7e94f
-  zh: 9f85082ceefc5244
+  en: 85eef05536a99bfa
+  zh: 56ec90f2e0f6b930
 /session-persistence-event-catalog/resolved-persistence-types/teamresource~2:
   en: f7c5b62d4f3886e0
   zh: c5454ead706e09c8
 /session-persistence-event-catalog/resolved-persistence-types/teamschedule:
-  en: 62a9c6b6368d0e22
-  zh: fb3d277c7c12038e
+  en: dff01021603c6a5f
+  zh: a393121c42e1b972
 /session-persistence-event-catalog/resolved-persistence-types/teamtasksnapshot:
-  en: 81b9f9c19a56e40e
-  zh: eabc195608a005cb
+  en: deaa2b976fd024ce
+  zh: eab30cd924bd56e8
 /session-persistence-event-catalog/resolved-persistence-types/teamtaskstatus:
   en: 48db7f5892ca997d
   zh: a7be6356d89de735
@@ -2184,11 +2193,11 @@
   en: d3e30658300c0145
   zh: 5d4cac7c23728fb0
 /session-persistence-event-catalog/resolved-persistence-types/reason-turn:
-  en: 8b0a2f8bcb0da16e
-  zh: 54d9e90fbbd1cd7d
+  en: 13586b87526614fa
+  zh: db56d63ce62586e0
 /session-persistence-event-catalog/resolved-persistence-types/request-teamid:
-  en: 5492e0c4c0dffff5
-  zh: 00e2424fc2172cca
+  en: 115323627f2b8571
+  zh: c8247768eb713d85
 /session-persistence-event-catalog/resolved-persistence-types/role-user:
   en: 6a0ccfa56e2a7c20
   zh: c9462a01eb16f64a
@@ -2208,11 +2217,11 @@
   en: 1ee303b970dc22cf
   zh: eab48d0783775a6c
 /session-persistence-event-catalog/resolved-persistence-types/targets:
-  en: d22e8c0bb5ab94e3
-  zh: c430864a50dee3f1
+  en: ba358f0a5a7c12ea
+  zh: 216832a97ea5609b
 /session-persistence-event-catalog/resolved-persistence-types/task-teamid-version:
-  en: e5d42a5e9b4d907d
-  zh: d81eb7e0c00899bd
+  en: 391994dc2fc9a0c0
+  zh: 5e58a904cabdd617
 /session-persistence-event-catalog/resolved-persistence-types/todos:
   en: a2df4f7e74b65a97
   zh: 836ed99b69f914b1
@@ -2382,17 +2391,17 @@
   en: 735e6acfb6180948
   zh: de7626c523ae57a2
 /session-persistence-event-catalog/resolved-persistence-types/type-team-mode:
-  en: 4bfdcf118ba2935f
-  zh: 7e1db2161ad198a8
+  en: 1d42fa9ce567b69b
+  zh: b570b72814f3dc19
 /session-persistence-event-catalog/resolved-persistence-types/type-team-resource-wait:
-  en: f500a96fef5cafa3
-  zh: 2338f0412ccfd30c
+  en: 2bd1047e3c98df28
+  zh: 58d77264f70a2084
 /session-persistence-event-catalog/resolved-persistence-types/type-team-schedule:
-  en: 175d15aaef97340f
-  zh: d69dd21508d0c4e9
+  en: fd1910779b4492da
+  zh: 801623221d610043
 /session-persistence-event-catalog/resolved-persistence-types/type-team-task:
-  en: b09c7688b160020c
-  zh: e02d8a491c268c7d
+  en: a86df6c451c5472c
+  zh: f5633d483fa7455c
 /session-persistence-event-catalog/resolved-persistence-types/type-text-chunks:
   en: 01bedf6408ef17fe
   zh: d6561ac1405a91a5

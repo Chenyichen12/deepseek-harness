@@ -12,6 +12,7 @@ import { TeamJournal } from './journal.ts'
 import { teamProjectionDefinition, type TeamProjectionState } from './projection.ts'
 import { DEFAULT_WRITE_HOTSPOT_THRESHOLD } from './diagnostics.ts'
 import { TeamScheduler } from './scheduler.ts'
+import { DependencyIndex } from './graph/dependencies.ts'
 import { resources } from './resources.ts'
 import { TeamTaskBoard } from './task-board.ts'
 import type { TeamTaskId } from './types.ts'
@@ -20,6 +21,10 @@ import type {
   CreateTeamTaskRequest,
   TeamTaskView,
   TeamDiagnostics,
+  TeamGraphQuery,
+  TeamGraphView,
+  TeamGraphPlan,
+  TeamGraphResult,
   TeamSchedule,
   TeamResourceView,
   UpdateTeamTaskRequest,
@@ -29,6 +34,7 @@ export type * from './types.ts'
 export type { TeamResourceDefinition } from './resources.ts'
 export { TeamId, TeamMessageId, TeamTaskId } from './types.ts'
 export { TeamError } from './error.ts'
+export { TaskResourceGraph } from './graph/index.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -98,14 +104,14 @@ export class TeamService extends TypertRemoteService {
     this.tasks = new TeamTaskBoard(ctx, this.journal, this.maxTasks)
     ctx.on('subagent/end', ({ id }) => {
       for (const scheduler of this.schedulers.values()) {
-        void scheduler.settled(id).catch((error: unknown) => ctx.logger.warn('Team settlement failed: ' + String(error)))
+        void scheduler.settled(id).catch((error: unknown) => { ctx.logger.warn('Team settlement failed: ' + String(error)) })
       }
     }, { global: true })
     ctx.on('session/event', (session, event) => {
       if (event.type !== 'turn/end' || event.data.reason.kind !== 'aborted') return
       for (const [root, scheduler] of this.schedulers) {
         if (root.session === session && this.isEnabled(root)) {
-          void scheduler.control('pause').catch((error: unknown) => ctx.logger.warn('Team pause failed: ' + String(error)))
+          void scheduler.control('pause').catch((error: unknown) => { ctx.logger.warn('Team pause failed: ' + String(error)) })
         }
       }
     }, { global: true })
@@ -229,6 +235,28 @@ export class TeamService extends TypertRemoteService {
     }
   }
 
+  /** Inspect the live resource-derived order without reserving work.
+   * @param caller - live member of the enabled Team.
+   * @param query - optional task or resource focus and page, defaulting to the first board page.
+   * @returns current bottlenecks, runnable counts and reasoned dependencies.
+   */
+  graph(caller: Agent, query: TeamGraphQuery = {}): TeamGraphView {
+    return this.tasks.graph(this.ctx.subagents.rootOf(caller), query, this.writeHotspotThreshold)
+  }
+
+  /** Preview a replacement or, as Lead, commit checked pending revisions before the next dispatch.
+   * @param caller - live member, or the Lead when applying.
+   * @param plan - proposed declarations. Omit apply to simulate without affecting grants.
+   * @param signal - optional cancellation before the first append.
+   * @returns the graph impact at the checked revisions.
+   */
+  async planGraph(caller: Agent, plan: TeamGraphPlan, signal?: AbortSignal): Promise<TeamGraphResult> {
+    const root = this.ctx.subagents.rootOf(caller)
+    const result = await this.tasks.plan(caller, root, plan, this.writeHotspotThreshold, signal)
+    if (result.applied) this.schedulers.get(root)?.wake()
+    return result
+  }
+
   /** Inspect declared resources and their holders.
    * @param caller - a live member.
    * @returns the shared board's resources.
@@ -236,7 +264,7 @@ export class TeamService extends TypertRemoteService {
   listResources(caller: Agent): TeamResourceView[] {
     if (!this.isEnabled(caller)) throw new TeamError('Enable Agent Teams first', 'TEAM_DISABLED')
     const state = this.journal.state(this.ctx.subagents.rootOf(caller))
-    return resources(state.tasks, state.waits)
+    return resources(new DependencyIndex(state.tasks, state.waits), state.waits)
   }
 
   /** Wait for a decision event or new Lead input without polling.
@@ -244,11 +272,7 @@ export class TeamService extends TypertRemoteService {
    * @param signal - cancellation of the waiting tool call.
    * @returns current schedule status and whether new input awaits the Lead.
    */
-  async wait(caller: Agent, signal: AbortSignal): Promise<{
-    status: TeamSchedule['status']
-    revision: number
-    inputPending: boolean
-  }> {
+  async wait(caller: Agent, signal: AbortSignal): Promise<{ status: TeamSchedule['status']; revision: number; inputPending: boolean }> {
     if (!this.isEnabled(caller)) throw new TeamError('Enable Agent Teams first', 'TEAM_DISABLED')
     if (this.ctx.subagents.rootOf(caller) !== caller) throw new TeamError('Only the Lead can wait for decisions', 'TEAM_LEAD_REQUIRED')
     const scheduler = this.schedulers.get(caller)

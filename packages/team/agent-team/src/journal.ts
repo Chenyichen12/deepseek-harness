@@ -73,7 +73,7 @@ export class TeamJournal {
       throw new TeamError(
         tasks.length === 1
           ? `task "${first.id}" revision ${first.revision} is visible, but persistence was not confirmed; read the task before retrying`
-          : 'Task reservations are visible but persistence is unconfirmed. Inspect the board before resuming.',
+          : 'Task changes are visible but persistence is unconfirmed. Inspect the board before resuming.',
         'TEAM_TASK_PERSISTENCE_UNCONFIRMED',
         { cause: error },
       )

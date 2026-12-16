@@ -73,6 +73,10 @@ interface TeamTaskSnapshot extends TaskDetails {
 
 派发中（`dispatching`）及执行中（`in_progress`）的任务占用资源。`failed` 任务等待负责人处理。任务视图携带创建者、来源和冲突信息。
 
+[资源图](../../packages/team/agent-team/README.zh.md#resource-graph)根据待执行任务的声明、生效的占用和被拒绝的变更推导 `resourceBlockedBy`。任务板发生变化后，服务重新计算约束。显式 `blockedBy` 用于无法通过文件读写表达的前置条件。
+
+使用 `TeamGraphQuery` 将 `TeamGraphView` 聚焦于重叠资源或任务及其相邻任务。边由前置任务指向依赖方。`TeamGraphPlan` 针对指定版本提出替换声明，`TeamGraphResult` 比较前后的就绪集合。`TeamDiagnostics` 分别统计显式阻塞和资源阻塞，同时受两者阻塞的任务计入显式阻塞。
+
 <a id="web-projection"></a>
 
 ## Web 投影
@@ -85,6 +89,8 @@ interface TeamTaskSnapshot extends TaskDetails {
 /** Runtime-enriched task view returned to tools and hosts. */
 interface TeamTaskView extends TaskDetails {
   readonly conflicts?: TeamConflict[]
+  /** Unfinished resource prerequisites, derived from the live declarations. */
+  readonly resourceBlockedBy?: TeamTaskId[]
   readonly id: TeamTaskId
   readonly revision: number
   readonly subject: string
@@ -107,6 +113,8 @@ interface TeamTaskView extends TaskDetails {
  * record; tasks then stay at the last valid state.
  */
 interface TeamProjection {
+  readonly diagnostics?: TeamDiagnostics
+  readonly activity?: TeamActivity[]
   readonly enabled: boolean
   readonly tasks: TeamTaskView[]
   readonly resources?: TeamResourceView[]
@@ -197,19 +205,43 @@ listTasks(caller: Agent): TeamTaskView[]
  */
 async updateTask(caller: Agent, request: UpdateTeamTaskRequest, signal?: AbortSignal): Promise<TeamTaskView>
 
+/** Inspect the live resource-derived order without reserving work.
+ * @param caller - live member of the enabled Team.
+ * @param query - optional task or resource focus and page, defaulting to the first board page.
+ * @returns current bottlenecks, runnable counts and reasoned dependencies.
+ */
+graph(caller: Agent, query: TeamGraphQuery = {}): TeamGraphView
+
+/** Preview a replacement or, as Lead, commit checked pending revisions before the next dispatch.
+ * @param caller - live member, or the Lead when applying.
+ * @param plan - proposed declarations. Omit apply to simulate without affecting grants.
+ * @param signal - optional cancellation before the first append.
+ * @returns the graph impact at the checked revisions.
+ */
+async planGraph(caller: Agent, plan: TeamGraphPlan, signal?: AbortSignal): Promise<TeamGraphResult>
+
 /** Inspect declared resources and their holders.
  * @param caller - a live member.
  * @returns the shared board's resources.
  */
 listResources(caller: Agent): TeamResourceView[]
 
+/** Wait for a decision event or new Lead input without polling.
+ * @param caller - live Team Lead.
+ * @param signal - cancellation of the waiting tool call.
+ * @returns current schedule status and whether new input awaits the Lead.
+ */
+async wait(caller: Agent, signal: AbortSignal): Promise<{ status: TeamSchedule['status']; revision: number; inputPending: boolean }>
+
 /** Inspect the scheduler or change admission as Lead.
  * @param caller - current Team member.
  * @param action - operation on this root.
  * @param revision - review revision for finish.
+ * @param goal - objective and acceptance criteria for a new run.
+ * @param plan - ordered milestones on start or resume. Omission on resume preserves the current plan.
  * @returns the current run and capacity.
  */
-async schedule(caller: Agent, action: 'start' | 'resume' | 'pause' | 'finish' | 'status', revision?: number): Promise<TeamSchedule>
+async schedule(caller: Agent, action: 'start' | 'resume' | 'pause' | 'finish' | 'status', revision?: number, goal?: string, plan?: string[]): Promise<TeamSchedule & TeamDiagnostics & { writeHotspotThreshold: number }>
 ```
 
 Types: [Agent](core.zh.md)

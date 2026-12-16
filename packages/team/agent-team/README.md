@@ -70,23 +70,53 @@ Members use standard `list_agents` to discover the tree and `send_message` to co
 
 ### Shared task board
 
-Any member can create work and declare its reads and writes. The board records the creator separately from the owner. A source task groups split work. Explicit dependencies determine ordering.
+Any member can create work and declare its reads and writes. The board records the creator separately from the owner. A source task groups split work. Use explicit dependencies for prerequisites outside the declared resources.
 
 A member claims a task to start work, completes it, releases it, or reopens it. The root can reassign a task to itself or any reachable continuable descendant. Other members claim tasks themselves. Every change is compare-and-set, so stale updates cannot overwrite newer work.
 
 Workspace-relative files and directories support shared reads and exclusive writes. A directory covers descendants. Claims, assignments and changes check the whole declaration in one root transaction. A conflicting edit retains the old grant and revision. Use `send_message` to coordinate with holders before retrying. The board cannot intercept filesystem access.
 
-The Lead can supply an ordered list of unique milestone descriptions in `plan` on start or resume. A task's `phase` matches the full entry or the unique name before a colon. Split tasks inherit their source phase by default. Only explicit task dependencies and resource conflicts constrain ordering.
+The Lead can supply an ordered list of unique milestone descriptions in `plan` on start or resume. A task's `phase` matches the full entry or the unique name before a colon. Split tasks inherit their source phase by default. Milestones do not serialize work.
 
 Use `team_schedule_wait` to wait for a milestone, decision or user input. Workers store results in `output`. Adding unfinished prerequisites with `set_dependencies` returns the task to the queue, so stop work and save a handoff first. After a denied access change, contact holders. If negotiation fails, use `escalate` with a description of the unresolved wait.
 
-The Lead publishes independent tasks and calls `team_schedule_start` once with a `goal` describing the objective and acceptance criteria. The goal consumes no slot. The Lead checks `team_schedule_status` for available slots, ready work, resource and dependency blockers and overlapping writers. Team notices flag spare capacity, failed tasks and contention. Owners can narrow active declarations or prepare changes for a single integrator. The scheduler indexes read and write scopes, reserves compatible tasks in a batch and flushes their assignments before launching workers. It prefers ready tasks with fewer conflicts and fills available subagent slots whenever members add or release work. Set `schedulerProvider` to a continuable provider (default `spawn`). Set `agent-team.config.writeHotspotThreshold` to the minimum number of distinct competing writers that triggers a Lead notice (default 5, integer ≥ 2). The board counts each pending or assigned task once per overlapping write scope, including pending dependencies and requested access changes. Completed tasks stop counting immediately. Smaller queues still serialize writes. The `maxWriterBypasses` setting (default 8) limits rounds that bypass waiting writers. Dispatching and in-progress tasks hold resources. A worker that exits without completing its assignment leaves a failed task for the Lead to inspect and reopen.
+The Lead publishes independent tasks and calls `team_schedule_start` once with a `goal` describing the objective and acceptance criteria. The goal consumes no slot. The Lead checks `team_schedule_status` for available slots, ready work, resource and dependency blockers and overlapping writers. Team notices flag completed milestones, failed tasks, cycles and write hotspots. Owners can narrow active declarations or prepare changes for a single integrator. The scheduler indexes read and write scopes, reserves compatible tasks in a batch and flushes their assignments before launching workers. It prefers ready tasks with fewer conflicts and fills available subagent slots whenever members add or release work. Set `schedulerProvider` to a continuable provider (default `spawn`). Set `agent-team.config.writeHotspotThreshold` to the minimum number of distinct competing writers that triggers a Lead notice (default 5, integer ≥ 2). The board counts each pending or assigned task once per overlapping write scope, including pending dependencies and requested access changes. Completed tasks stop counting immediately. Smaller queues still serialize writes. The `maxWriterBypasses` setting (default 8) limits rounds that bypass waiting writers. Dispatching and in-progress tasks hold resources. A worker that exits without completing its assignment leaves a failed task for the Lead to inspect and reopen.
 
 The board serializes reservations while allowing independent workers to start concurrently. A running worker can publish independent tasks with `parent_task_id` even at its delegation depth limit.
 
 Host logs tagged `team/dependency-change` record resource edits and dependency updates with the root, task, actor, revision, previous declarations, request and outcome. Conflicts include holders. Read the task again before acting on an unconfirmed save.
 
 Inspect `team_schedule_status`. Use `team_schedule_pause` to stop new dispatches and `team_schedule_resume` to continue. Reconcile historical owners before resuming a restored Session. Once all tasks complete and workers settle, pass the review revision to `team_schedule_finish`. Late work invalidates review and resumes dispatch.
+
+<a id="resource-graph"></a>
+### Resource graph
+
+Declare the files a task needs and the files it will produce. For example, an assembly task reading `left.js` and `right.js` waits for both writers even if the Lead publishes the assembly task first. Publish the known producers before starting the schedule. A new declaration cannot reverse a read already in progress.
+
+| Overlapping declarations | Order |
+|---|---|
+| Two reads | Both can run. |
+| Default read and planned write | The writer precedes the reader. A failed producer still blocks consumers until resolved. |
+| Read with `"version":"current"` and pending write | The reader precedes the writer. This orders access without copying file contents. |
+| Two pending writes | Respect prerequisites. Among independent writers, favor fewer competing writes, then board order. |
+| Incompatible access to a held resource | The holder keeps its grant until it changes or releases it. |
+
+```mermaid
+flowchart LR
+    Lead -->|Plan or revise tasks| Board
+    Worker -->|Add tasks or edit reads and writes| Board
+    Board -->|Current declarations and grants| Graph
+    Graph -->|Ready tasks| Scheduler
+    Scheduler -->|Reserve and dispatch| Worker
+    Graph -->|Cycles or hot resources| Lead
+    Scheduler -->|Milestones or failures| Lead
+```
+
+Use `team_task_update` with `edit` to replace a changed list. Omitting a list preserves it. An empty list drops that access. Finish using removed files first. For a new input with a pending producer, stop safely and `yield` with the revised lists and handoff `output`. The task gives up all grants and waits in the queue. A plain `release` retains the planned inputs and outputs.
+
+Use `team_graph` at a decision point. Edges point from prerequisite to dependent. `unlocks` counts pending tasks with just this blocker. A cycle label groups tasks that need a change. Other work can proceed. Use `team_graph_plan` to compare ready counts and cycle membership after changing declarations. Previewing active work assumes its owner yields. Only the Lead can apply changes, only to pending tasks, with every expected revision checked before the first write. The scheduler cannot dispatch between changes. Each task has its own log entry. After an unconfirmed save, reread every affected task.
+
+For offline analysis, import [`TaskResourceGraph`](src/graph/index.ts) from `@deepseek-ai/dsh-agent-team`. Construct it with `new TaskResourceGraph({ tasks, waits }, writeHotspotThreshold)` using a snapshot of canonical declarations. `inspect({})` shows the current order and `preview(replacements)` compares alternate task revisions without starting a Session. It indexes files and enclosing directories and chains writers of the same scope. Dense sets of distinct producers and consumers can still produce many edges. Graph queries page the result. Scheduling prioritizes eligible tasks that unblock other tasks when contention and writer age are equal.
 
 ### Waiting and interruption
 
@@ -151,7 +181,7 @@ Team requires `sessionPersistence` before activation. `Service.init` awaits regi
 
 Task mutations honor cancellation before appending `team/task` to the exact live root Session, then await the flush. Cancellation cannot retract an appended record. A failed flush or one with no participating listener raises `TEAM_TASK_PERSISTENCE_UNCONFIRMED` with the task id and revision: the task is already visible, but durability is unknown. Read that task before retrying. Task records remain log-only. No committed task or historical payload generation is rewritten.
 
-The projection ignores historical roster and mailbox records without validating or retaining their payloads. Version 9 stores the schedule and resource timeline, tasks, pending resource changes, scheduler reports, mode selection and recovery metadata. Incompatible projection checkpoints rebuild from the unchanged Session log; see the [upgrade guide](../../../docs/upgrade-guide/v0.2.1-rc.3/team-projection/guide.md).
+The projection ignores historical roster and mailbox records without validating or retaining their payloads. Version 10 stores the schedule and resource timeline, tasks, pending resource changes, scheduler reports, mode selection and recovery metadata. Incompatible projection checkpoints rebuild from the unchanged Session log; see the [upgrade guide](../../../docs/upgrade-guide/v0.2.1-rc.3/team-projection/guide.md).
 
 ### Disposal
 

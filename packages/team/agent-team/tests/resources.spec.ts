@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest'
 import { TeamId, TeamTaskId } from '../src/types.ts'
 import type { TeamResource, TeamTaskSnapshot } from '../src/types.ts'
 import { diagnose } from '../src/diagnostics.ts'
-import { readyTasks } from '../src/dependencies.ts'
-import { conflicts, ResourceIndex, waitCycle } from '../src/resources.ts'
-import { pickTasks } from '../src/scheduler.ts'
+import { DependencyIndex } from '../src/graph/dependencies.ts'
+import { conflicts, ResourceIndex } from '../src/resources.ts'
+import { pickTasks } from '../src/graph/dispatch.ts'
 
 const file: TeamResource = { kind: 'path', type: 'file', path: 'src/index.ts' }
 function task(name: string, write = false): TeamTaskSnapshot {
@@ -39,7 +39,7 @@ describe('Team resource arbitration', () => {
       finished, broad, pending, { ...task('ready'), status: 'pending', blockedBy: [finished.id] },
     ]
     const state = { id: TeamId('root'), tasks, nextTaskNumber: 5 }
-    expect(readyTasks(state)).toEqual([tasks[3]])
+    expect(new DependencyIndex(tasks).eligible).toEqual([])
     expect(diagnose(state, 1, 2)).toMatchObject({
       ready: 0, dependencyBlocked: 1, resourceBlocked: 1, hotspots: [{ resource: 'path:src', writers: [broad.id, pending.id] }],
     })
@@ -66,8 +66,8 @@ describe('Team resource arbitration', () => {
   it('identifies the participants when two readers both request exclusive access', () => {
     const tasks = [task('first'), task('second')]
     const waits = tasks.map(item => ({ taskId: item.id, revision: item.revision, reads: [], writes: [file] }))
-    expect(waitCycle(waits[0]!, waits.slice(0, 1), tasks)).toEqual([])
-    expect(waitCycle(waits[0]!, waits, tasks)).toEqual(tasks)
-    expect(waitCycle(waits[0]!, waits, tasks.slice(0, 1))).toEqual([])
+    expect(new DependencyIndex(tasks, waits.slice(0, 1)).cycles()).toEqual([])
+    expect(new DependencyIndex(tasks, waits).cycles()).toEqual([tasks.map(t => t.id)])
+    expect(new DependencyIndex(tasks.slice(0, 1), waits).cycles()).toEqual([])
   })
 })

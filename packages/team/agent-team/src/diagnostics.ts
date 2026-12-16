@@ -1,7 +1,7 @@
 /** Derive pressure from active grants, denied changes and runnable declarations. */
-import type { TeamState } from './projection.ts'
-import { access, ancestors, contains, holds, ResourceIndex, resourceId } from './resources.ts'
-import { readyTasks } from './dependencies.ts'
+import type { TeamResourceWait, TeamTaskSnapshot } from './types.ts'
+import { ancestors, contains, holds, targets, resourceId } from './resources.ts'
+import { DependencyIndex } from './graph/dependencies.ts'
 import type { TeamDiagnostics, TeamResource, TeamResourceId, TeamTaskId } from './types.ts'
 
 /** Minimum concurrent writer count for new schedules without an override. */
@@ -11,12 +11,11 @@ export const DEFAULT_WRITE_HOTSPOT_THRESHOLD = 5
  * @param state - current board, including denied access requests.
  * @param available - remaining activation capacity after reservations.
  * @param writeHotspotThreshold - minimum distinct writers sharing a scope.
+ * @param graph - graph of the same revision when available.
  * @returns current dispatch opportunities and contention.
  */
-export function diagnose(state: TeamState, available: number, writeHotspotThreshold: number): TeamDiagnostics {
-  const holders = state.tasks.filter(holds)
-  const grants = new ResourceIndex(holders)
-  const eligible = new Set(readyTasks(state))
+export function diagnose(state: { tasks: readonly TeamTaskSnapshot[]; waits?: readonly TeamResourceWait[] }, available: number,
+  writeHotspotThreshold: number, graph = new DependencyIndex(state.tasks, state.waits)): TeamDiagnostics {
   const scopes = new Map<TeamResourceId, { target: TeamResource; writers: Set<TeamTaskId> }>()
   const add = (id: TeamTaskId, targets: readonly TeamResource[]) => {
     for (const target of targets) {
@@ -32,17 +31,17 @@ export function diagnose(state: TeamState, available: number, writeHotspotThresh
   let dependencyBlocked = 0
   for (const task of state.tasks) {
     if (task.status !== 'pending' && !holds(task)) continue
-    add(task.id, access(task).writes)
+    add(task.id, targets(task).writes)
     if (task.status !== 'pending') continue
-    if (!eligible.has(task)) dependencyBlocked++
-    else if (grants.conflicts(task).length) resourceBlocked++
+    if (task.blockedBy.some(id => graph.byId.get(id)?.status !== 'completed')) dependencyBlocked++
+    else if (graph.resourceBlockedBy(task.id).length) resourceBlocked++
     else ready++
   }
   for (const wait of state.waits ?? []) {
-    const task = holders.find(item => item.id === wait.taskId)
-    if (!task) continue
+    const task = graph.byId.get(wait.taskId)
+    if (!task || !holds(task) || task.revision !== wait.revision) continue
     add(task.id, wait.writes)
-    if (grants.conflicts({ ...task, ...wait }).length) resourceBlocked++
+    if (graph.resourceBlockedBy(task.id).length) resourceBlocked++
   }
   const hotspots: TeamDiagnostics['hotspots'] = []
   for (const { target, writers } of scopes.values()) {

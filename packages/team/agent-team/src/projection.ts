@@ -15,6 +15,7 @@ import type {
   TeamTaskView,
 } from './types.ts'
 import type { TeamTaskId } from './types.ts'
+import { DependencyIndex } from './graph/dependencies.ts'
 import { assertTaskGraphCandidate } from './task-graph.ts'
 import { DEFAULT_WRITE_HOTSPOT_THRESHOLD, diagnose } from './diagnostics.ts'
 import { access, resourceId, resources } from './resources.ts'
@@ -34,11 +35,12 @@ const resourceSchema = z.object({
   kind: z.literal('path'), path: z.string().min(1).refine(path => !/^(?:[a-z]:|\/)|\\|(?:^|\/)\.{1,2}(?:\/|$)|\/\/|\/$/iu.test(path)),
   type: z.enum(['file', 'directory']),
 }).strict()
+const readsSchema = z.array(resourceSchema.extend({ version: z.literal('current').optional() }))
 const taskDetails = {
   output: z.string().min(1).max(16_384).optional(),
   phase: z.string().min(1).max(200).optional(),
   createdBy: sessionIdSchema.optional(), creatorName: z.string().optional(), parentTaskId: teamTaskIdSchema.optional(),
-  reads: z.array(resourceSchema).optional(), writes: z.array(resourceSchema).optional(),
+  reads: readsSchema.optional(), writes: z.array(resourceSchema).optional(),
 }
 const statusSchema = z.enum(['running', 'paused', 'blocked', 'review', 'finished'])
 const activitySchema = z.array(z.union([
@@ -119,7 +121,7 @@ export interface TeamProjectionState extends TeamState {
 }
 
 const waitSchema = z.object({
-  taskId: teamTaskIdSchema, revision: positiveSafeInteger, reads: z.array(resourceSchema), writes: z.array(resourceSchema),
+  taskId: teamTaskIdSchema, revision: positiveSafeInteger, reads: readsSchema, writes: z.array(resourceSchema),
 }).strict() as z.ZodType<TeamResourceWait>
 const teamModeSchema = z.object({ enabled: z.boolean() }).strict()
 
@@ -252,6 +254,7 @@ const teamTaskViewSchema = z.object({
   ownerId: sessionIdSchema.optional(),
   ownerName: z.string().min(1).optional(),
   ready: z.boolean(),
+  resourceBlockedBy: z.array(teamTaskIdSchema).optional(),
   conflicts: z.array(z.object({
     resource: resourceIdSchema, taskId: teamTaskIdSchema, owner: z.string(), access: z.enum(['read', 'write']),
   }).strict()).optional(),
@@ -279,21 +282,22 @@ const teamProjectionSchema = z.object({
 const teamProjectionViews = new WeakMap<readonly TeamTaskSnapshot[], TeamProjection>()
 
 function buildTeamProjection(state: TeamProjectionState): TeamProjection {
+  const graph = new DependencyIndex(state.tasks, state.waits)
   return {
     enabled: state.enabled === true,
     ...(state.activity && { activity: state.activity }),
     ...(state.schedule && {
       schedule: { ...state.schedule },
       diagnostics: diagnose(state, Math.max(0, state.schedule.limit - state.schedule.running),
-        state.schedule.writeHotspotThreshold ?? DEFAULT_WRITE_HOTSPOT_THRESHOLD),
+        state.schedule.writeHotspotThreshold ?? DEFAULT_WRITE_HOTSPOT_THRESHOLD, graph),
     }),
     ...((state.waits?.length || state.tasks.some(t => t.reads?.length || t.writeScopes.length || t.writes?.length)) && {
-      resources: resources(state.tasks, state.waits),
+      resources: resources(graph, state.waits),
     }),
     tasks: state.tasks
       .filter(task => task.status !== 'deleted')
       .map((task) => {
-        const view = projectTaskView(state, task)
+        const view = projectTaskView(state, task, graph)
         const milestone = milestoneFor(state.schedule?.plan, task.phase)
         return milestone ? { ...view, phase: milestone } : view
       }),
@@ -325,7 +329,7 @@ export function teamProjectionView(state: TeamProjectionState): TeamProjection {
  */
 export const teamProjectionDefinition = {
   key: 'agentTeam',
-  stateVersion: 9,
+  stateVersion: 10,
   stateSchema: teamProjectionEntrySchema,
   init: (header, inheritedEventCount: SessionLogOffset) => emptyTeamState(header.id, inheritedEventCount),
   apply: applyProjectionEvent,

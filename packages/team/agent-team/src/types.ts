@@ -70,6 +70,9 @@ export type TeamResource = {
   [K in keyof TeamResourceKindMap]: { kind: K } & TeamResourceKindMap[K]
 }[keyof TeamResourceKindMap]
 
+/** Reads consume planned output by default. A current read precedes overlapping pending writes. */
+export type TeamResourceRead = TeamResource & { version?: 'current' }
+
 /** Stable Team resource identity. */
 export type TeamResourceId = Branded<'TeamResourceId'>
 
@@ -95,8 +98,85 @@ export interface TeamConflict {
 export interface TeamResourceWait {
   taskId: TeamTaskId
   revision: number
-  reads: TeamResource[]
+  reads: TeamResourceRead[]
   writes: TeamResource[]
+}
+
+/** Focus one live graph query on a task or overlapping resource. */
+export interface TeamGraphQuery {
+  taskId?: TeamTaskId
+  resource?: TeamResource
+  cursor?: number
+  limit?: number
+}
+
+/** Outstanding ordering constraint. The prerequisite runs before the dependent. */
+export interface TeamGraphEdge {
+  from: TeamTaskId
+  to: TeamTaskId
+  reason: 'produce' | 'current' | 'serialize' | 'hold' | 'request' | 'explicit'
+  resource?: TeamResourceId
+  fromAccess?: 'read' | 'write'
+  toAccess?: 'read' | 'write'
+}
+
+/** Counts for the whole board, independent of selection and pagination. */
+export interface TeamGraphSummary {
+  pending: number
+  running: number
+  ready: number
+  resourceBlocked: number
+  dependencyBlocked: number
+  cycles: number
+  hotspots: number
+}
+
+/** A task's immediate impact and cycle membership, ranked for planning. */
+export interface TeamGraphNode {
+  id: TeamTaskId
+  revision: number
+  status: TeamTaskStatus
+  owner?: string
+  ready: boolean
+  blockers: number
+  dependents: number
+  unlocks: number
+  cycle?: TeamTaskId
+  access?: 'read' | 'current' | 'write'
+  request?: 'read' | 'current' | 'write'
+}
+
+/** Task and edge pages use the same cursor. Cycle labels identify a member of the component. */
+export interface TeamGraphView {
+  summary: TeamGraphSummary
+  tasks: TeamGraphNode[]
+  edges: TeamGraphEdge[]
+  nextCursor?: number
+}
+
+/** Replace selected task declarations together, keeping omitted fields. */
+export interface TeamGraphChange {
+  taskId: TeamTaskId
+  expectedRevision: number
+  reads?: readonly TeamResourceRead[]
+  writes?: readonly TeamResource[]
+  description?: string
+}
+
+/** Read-only simulation unless the Lead explicitly requests a pending-task rewrite. */
+export interface TeamGraphPlan {
+  changes: readonly TeamGraphChange[]
+  apply?: boolean
+}
+
+/** Predicted graph changes, or the committed changes when applied. */
+export interface TeamGraphResult {
+  applied: boolean
+  before: TeamGraphSummary
+  after: TeamGraphSummary
+  gainedReady: TeamTaskId[]
+  lostReady: TeamTaskId[]
+  cyclicTasks: TeamTaskId[]
 }
 
 /** Last reported state of the Lead's scheduling run. */
@@ -136,7 +216,7 @@ interface TaskDetails {
   readonly createdBy?: SessionId
   readonly creatorName?: string
   readonly parentTaskId?: TeamTaskId
-  readonly reads?: TeamResource[]
+  readonly reads?: TeamResourceRead[]
   readonly writes?: TeamResource[]
 }
 
@@ -157,6 +237,8 @@ export interface TeamTaskSnapshot extends TaskDetails {
 /** Runtime-enriched task view returned to tools and hosts. */
 export interface TeamTaskView extends TaskDetails {
   readonly conflicts?: TeamConflict[]
+  /** Unfinished resource prerequisites, derived from the live declarations. */
+  readonly resourceBlockedBy?: TeamTaskId[]
   readonly id: TeamTaskId
   readonly revision: number
   readonly subject: string
@@ -240,7 +322,7 @@ export interface CreateTeamTaskRequest {
   readonly subject: string
   readonly description: string
   readonly blockedBy?: readonly TeamTaskId[]
-  readonly reads?: readonly TeamResource[]
+  readonly reads?: readonly TeamResourceRead[]
   readonly writes?: readonly TeamResource[]
   readonly writeScopes?: readonly string[]
 }
@@ -249,6 +331,7 @@ export interface CreateTeamTaskRequest {
 export type TeamTaskAction =
   | 'claim'
   | 'release'
+  | 'yield'
   | 'edit'
   | 'set_dependencies'
   | 'escalate'
@@ -267,7 +350,7 @@ export interface UpdateTeamTaskRequest {
   readonly subject?: string
   readonly description?: string
   readonly blockedBy?: readonly TeamTaskId[]
-  readonly reads?: readonly TeamResource[]
+  readonly reads?: readonly TeamResourceRead[]
   readonly writes?: readonly TeamResource[]
   readonly writeScopes?: readonly string[]
   readonly owner?: SessionId

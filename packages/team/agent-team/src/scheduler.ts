@@ -9,37 +9,13 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { milestoneFor } from './task-view.ts'
 import { TeamError } from './error.ts'
 import type { TeamJournal } from './journal.ts'
-import { ResourceIndex, holds } from './resources.ts'
+import { holds } from './resources.ts'
 import { diagnose } from './diagnostics.ts'
-import { readyTasks } from './dependencies.ts'
-import type { TeamSchedule, TeamTaskId, TeamTaskSnapshot } from './types.ts'
+import { DependencyIndex } from './graph/dependencies.ts'
+import { planDispatch } from './graph/dispatch.ts'
+import type { TeamDiagnostics, TeamSchedule, TeamTaskId, TeamTaskSnapshot } from './types.ts'
 
-/** Select a maximal compatible batch, protecting repeatedly bypassed writers.
- * @param candidates - tasks eligible for reservation in creation order.
- * @param age - dispatch rounds since each writer became eligible.
- * @param threshold - bypass limit.
- * @param slots - available execution slots.
- * @returns selected tasks in dispatch order.
- */
-export function pickTasks(candidates: TeamTaskSnapshot[], age: Map<TeamTaskId, number>, threshold: number, slots: number) {
-  const index = new ResourceIndex(candidates)
-  const ranked = candidates.map((task) => {
-    const neighbors = new Set(index.conflicts(task).map(item => item.taskId))
-    return { task, neighbors, rank: (age.get(task.id) ?? 0) >= threshold ? -1 : neighbors.size }
-  }).sort((a, b) => a.rank - b.rank)
-  const excluded = new Set<TeamTaskId>()
-  const selected: TeamTaskSnapshot[] = []
-  for (const { task, neighbors } of ranked) {
-    if (selected.length < slots && !excluded.has(task.id)) {
-      selected.push(task)
-      age.delete(task.id)
-      for (const id of neighbors) excluded.add(id)
-    } else if (slots && task.writeScopes.length) {
-      age.set(task.id, (age.get(task.id) ?? 0) + 1)
-    }
-  }
-  return selected
-}
+type DispatchStatus = TeamSchedule & TeamDiagnostics & { writeHotspotThreshold: number }
 
 /** One live root's dispatch loop. No activation handles are restored from checkpoints. */
 export class TeamScheduler {
@@ -70,11 +46,11 @@ export class TeamScheduler {
    * @param signal - cancellation from the Lead tool.
    * @returns current schedule status and pending input flag.
    */
-  async wait(signal: AbortSignal) {
+  async wait(signal: AbortSignal): Promise<{ status: TeamSchedule['status']; revision: number; inputPending: boolean }> {
     const cancellation = AbortSignal.any([signal, this.lifetime.signal])
     cancellation.throwIfAborted()
     const { promise, resolve } = Promise.withResolvers<void>()
-    const onAbort = () => resolve()
+    const onAbort = () => { resolve() }
     const offInbox = this.ctx.on('agent/inbox/inserted', ({ agent }) => {
       if (agent === this.root && agent.inbox.nextStep.length) resolve()
     })
@@ -113,7 +89,7 @@ export class TeamScheduler {
   /** Report actual tree occupancy, including non-Team children.
    * @returns live schedule state.
    */
-  status() {
+  status(): DispatchStatus {
     const state = this.journal.state(this.root)
     const current = state.schedule
     const capacity = this.ctx.subagents.capacityOf(this.root)
@@ -158,7 +134,7 @@ export class TeamScheduler {
    * @param plan - milestones on start or resume, omitted to retain an existing run's plan.
    * @returns current schedule.
    */
-  async control(action: 'start' | 'resume' | 'pause' | 'finish', revision?: number, goal?: string, plan?: string[]) {
+  async control(action: 'start' | 'resume' | 'pause' | 'finish', revision?: number, goal?: string, plan?: string[]): Promise<DispatchStatus> {
     const milestones = plan?.map(entry => entry.trim())
     if (milestones && ((action !== 'start' && action !== 'resume') || milestones.some(entry => !entry || entry.length > 200) ||
       new Set(milestones).size !== milestones.length)) {
@@ -208,13 +184,15 @@ export class TeamScheduler {
     this.ctx.logger.warn('Team dispatch paused: ' + String(error))
     if (!this.lifetime.signal.aborted) {
       await this.journal.transact(this.root.id, () => this.report('paused', String(error)))
-        .catch((failure: unknown) => this.ctx.logger.warn('Team status save failed: ' + String(failure)))
+        .catch((failure: unknown) => { this.ctx.logger.warn('Team status save failed: ' + String(failure)) })
     }
   }
 
-  private advise() {
+  private advise(graph: DependencyIndex) {
+    if (!this.active) return
     const state = this.journal.state(this.root)
-    const { hotspots } = this.status()
+    const { hotspots } = diagnose(state, 0, this.writeHotspotThreshold, graph)
+    const cycles = graph.cycles().filter(group => group.every(id => graph.task(id).status === 'pending'))
     const failed = state.tasks.filter(t => t.status === 'failed').map(t => t.id)
     const completed = (state.schedule?.plan ?? []).filter((phase) => {
       const tasks = state.tasks.filter(t => t.status !== 'deleted' && milestoneFor(state.schedule?.plan, t.phase) === phase)
@@ -231,17 +209,18 @@ export class TeamScheduler {
       if (added.length) messages.push(label + added.join(', '))
     }
     collect('Completed milestones: ', completed)
+    collect('Resource cycles: ', cycles.map(group => group.join(', ')))
     collect('Write hotspots: ', hotspots.map(h => h.resource))
     collect('Failed tasks: ', failed)
     this.pressure = current
     if (!messages.length) return
     this.ctx.logger.info('team/pressure ' + JSON.stringify({
-      teamId: state.id, hotspots, failed, completed, writeHotspotThreshold: this.writeHotspotThreshold,
+      teamId: state.id, hotspots, cycles, failed, completed, writeHotspotThreshold: this.writeHotspotThreshold,
     }))
     if (this.root.status === 'running') {
       this.root.steer(createUserMessage({ source: { kind: 'team-notice', teamId: state.id }, content: [{
         type: 'text', text: messages.join('\n') +
-          '\nReview affected work and decide how to advance the plan. Leave unrelated workers running.',
+          '\nUse team_graph to inspect affected tasks and adjust their declarations or split work. Leave unrelated workers running.',
       }] }))
     }
     this.signalDecision()
@@ -260,17 +239,8 @@ export class TeamScheduler {
         const idle = [...this.workers].filter(id => !this.starting.has(id) && !busy.has(id) && this.ctx.agents.get(id)?.status === 'idle')
         const admitting = [...this.starting].filter(id => !this.ctx.agents.get(id)).length
         const slots = idle.length + Math.max(0, limit - running - admitting)
-        const pending = slots ? readyTasks(state) : []
-        const grants = new ResourceIndex(holders)
-        const priority = new ResourceIndex(pending.filter(t => (this.age.get(t.id) ?? 0) >= this.threshold))
-        const waiting: TeamTaskId[] = []
-        const ready = pending.filter((task) => {
-          if (!grants.conflicts(task).length &&
-            ((this.age.get(task.id) ?? 0) >= this.threshold || !priority.conflicts(task).length)) return true
-          if (task.writeScopes.length) waiting.push(task.id)
-          return false
-        })
-        const selected = pickTasks(ready, this.age, this.threshold, slots)
+        const graph = new DependencyIndex(state.tasks, state.waits)
+        const { selected, deferredWriters } = planDispatch(state.tasks, this.age, this.threshold, slots, graph)
         if (!selected.length) {
           const done = !this.starting.size && !this.workers.size && state.tasks.every(t => t.status === 'completed' || t.status === 'deleted')
           const blocked = !done && !this.starting.size && !this.workers.size &&
@@ -278,14 +248,17 @@ export class TeamScheduler {
               const owner = task.ownerId && this.ctx.agents.get(task.ownerId)
               return !owner || owner === root || owner.status === 'idle'
             }))
-          await this.report(done ? 'review' : blocked ? 'blocked' : 'running',
-            blocked ? 'Inspect failed tasks, dependencies, missing owners and available capacity.' : undefined)
-          if (this.active && !done && !blocked && state.tasks.some(t => t.status !== 'completed' && t.status !== 'deleted')) {
-            this.advise()
+          const cycles = blocked ? graph.cycles() : []
+          const reason = cycles[0]
+            ? 'Resource cycle among ' + cycles[0].join(', ') + '. Use team_graph to inspect and revise the affected work.'
+            : 'Inspect failed tasks, dependencies, missing owners and available capacity.'
+          const status = blocked ? 'blocked' : 'running'
+          await this.report(done ? 'review' : status, blocked ? reason : undefined)
+          if (!done && !blocked && state.tasks.some(t => t.status !== 'completed' && t.status !== 'deleted')) {
+            this.advise(graph)
           }
           return
         }
-        for (const id of waiting) this.age.set(id, (this.age.get(id) ?? 0) + 1)
         const batch = selected.map((task, i) => {
           const ownerId = idle[i] ?? brandString<SessionId>(randomUUID())
           const reserved: TeamTaskSnapshot = { ...task, status: 'dispatching', ownerId, revision: task.revision + 1 }
@@ -298,6 +271,8 @@ export class TeamScheduler {
           for (const item of batch) this.unsent.delete(item.ownerId)
           throw error
         }
+        for (const task of selected) this.age.delete(task.id)
+        for (const id of deferredWriters) this.age.set(id, (this.age.get(id) ?? 0) + 1)
         for (const item of batch) if (!item.reuse) this.workers.add(item.ownerId)
         return batch
       })
@@ -318,6 +293,7 @@ export class TeamScheduler {
     const prompt = [{ type: 'text' as const, text: 'Execute assigned Team task ' + task.id + ': ' + task.subject +
       '. Read team_task_get before working. If this assignment is large, consider splitting it and publishing independent subtasks with ' +
       'team_task_create (parent_task_id: ' + task.id + '). Use narrow resource declarations and continue your own part. ' +
+      'Keep reads and writes accurate as you discover or drop files. A new input may require yielding for its producer. ' +
       'Record the result on completion with the latest revision. Message the Lead only for decisions. ' + task.description }]
     const signal = this.lifetime.signal
     let name: string
@@ -341,7 +317,7 @@ export class TeamScheduler {
           label: task.subject, ...(maxDepth === undefined ? {} : { maxDepth }),
         })
         name = activation.name
-        void activation.result.catch((error: unknown) => this.ctx.logger.warn('Team worker failed: ' + String(error)))
+        void activation.result.catch((error: unknown) => { this.ctx.logger.warn('Team worker failed: ' + String(error)) })
       }
     } catch (error: unknown) {
       this.unsent.delete(ownerId)
