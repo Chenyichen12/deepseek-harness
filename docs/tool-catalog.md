@@ -48,7 +48,7 @@ This table connects model-visible tool names to the plugin package and service s
 | `@deepseek-ai/dsh-tool-subagent` | `list_subagent_models`, `subagent` | `ctx.tools`, `ctx.subagents`, `ctx.systemPrompt`, `ctx.sessionProjections`, `ctx.llm for model discovery and selected-route validation` | `tool/call`, `tool/result`, `child session events through the chosen provider` | `subagent`, `subagent_fork` | The load-time `toolName` selects the delegation name (default `subagent`); `modelSelection` adds optional route fields. `modelDiscovery` defaults off and registers shared discovery on one instance per scope. Web and Desktop presets enable spawn discovery and route fields and leave `subagent_fork` route fields disabled. The Host settings service records authorization for each new top-level Session; child Sessions inherit it. Without a recorded policy, discovery and explicit selection permit only the current parent route. Every delegation returns the child's name promptly; local children accept follow-ups, while external backends report their single execution automatically. |
 | `@deepseek-ai/dsh-tool-subagent-control` | `interrupt_agent`, `list_agents`, `send_message`, `wait_agent` | `ctx.tools`, `ctx.subagents`, `ctx.agents` | `tool/call`, `tool/result`, `child session events through ctx.subagents` | - | The shared control tools discover and contact agents in the subagent tree, interrupt owned descendants, and wait for input in the caller’s inbox. Provider-bound `tool-subagent` instances supply delegation tools. |
 | `@deepseek-ai/dsh-tool-jobs` | `job_kill`, `job_list`, `job_output` | `ctx.tools`, `ctx.jobs`, `ctx.systemPrompt` | `tool/call`, `tool/result`, `user/message via agent.inject() for background completion notices` | - | The kind-agnostic background-job controller: background bash commands and PTY sends are read, listed, and killed through the same three tools. Loading the plugin attaches the controller that arms producers' `ctx.jobs.start()`. |
-| `@deepseek-ai/dsh-tool-agent-team` | `team_resource_get`, `team_resource_list`, `team_schedule_finish`, `team_schedule_pause`, `team_schedule_resume`, `team_schedule_start`, `team_schedule_status`, `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update` | `ctx.tools`, `ctx.systemPrompt`, `ctx.agentTeams`, `ctx.subagents`, `an exact live Team member Agent` | `tool/call`, `team/task`, `team/schedule`, `team/resource-wait`, `tool/result` | - | Task, resource and scheduling tools share the subagent tree’s root Session. Enabling Team mode on the root Session adds task-board guidance alongside standard subagent delegation and control tools. Standard subagent controls provide required identity independently of Team mode; their result report instruction appears only while Team mode is off. |
+| `@deepseek-ai/dsh-tool-agent-team` | `team_resource_get`, `team_resource_list`, `team_schedule_finish`, `team_schedule_pause`, `team_schedule_resume`, `team_schedule_start`, `team_schedule_status`, `team_schedule_wait`, `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update` | `ctx.tools`, `ctx.systemPrompt`, `ctx.agentTeams`, `ctx.subagents`, `an exact live Team member Agent` | `tool/call`, `team/task`, `team/schedule`, `team/resource-wait`, `tool/result` | - | Task, resource and scheduling tools share the subagent tree’s root Session. Enabling Team mode on the root Session adds task-board guidance alongside standard subagent delegation and control tools. Standard subagent controls provide required identity independently of Team mode; their result report instruction appears only while Team mode is off. |
 | `@deepseek-ai/dsh-tool-todo` | `todo_write` | `ctx.tools`, `owning Agent session` | `tool/call`, `todo/write`, `tool/result` | - | todo_write is session-owned state; UIs render the latest todo/write event as a checklist. `allowParallelInProgress` is required with no default, so the catalog states its choice: `true`, whose description invites several `in_progress` items. A deployment choosing `false` receives the same tool with a description asking for exactly one active task. |
 | `@deepseek-ai/dsh-experimental-tool-worktree` | `enter_worktree`, `exit_worktree` | `ctx.tools`, `ctx.worktrees`, `a calling Agent` | `tool/call`, `Git branch and checkout`, `workspace-root/change`, `tool/result` | - | Enabled through the Change requests & worktrees bundle on Web and Desktop; other profiles can select the standalone bundle. `enter_worktree` moves the Session into the worktree a name selects in the pool of the checkout it works in, creating a new branch and checkout from a pinned local commit under existing write permissions when none has that name. `exit_worktree` returns the Session to the checkout it came from; the branch and checkout remain. |
 | `@deepseek-ai/dsh-tool-workflow` | `workflow` | `ctx.tools`, `ctx.workflowEngine`, `ctx.systemPrompt`, `a calling Agent (exec.agent parents the script children)` | `tool/call`, `tool/result` | - | - |
@@ -2821,6 +2821,13 @@ Lead only: resume automatic dispatch. Finish requires the reviewed revision.
     "revision": {
       "type": "integer",
       "description": "Reviewed schedule revision for finish."
+    },
+    "plan": {
+      "type": "array",
+      "description": "Ordered milestones and acceptance criteria.",
+      "items": {
+        "type": "string"
+      }
     }
   }
 }
@@ -2839,6 +2846,17 @@ Lead only: start automatic dispatch. Finish requires the reviewed revision.
     "revision": {
       "type": "integer",
       "description": "Reviewed schedule revision for finish."
+    },
+    "plan": {
+      "type": "array",
+      "description": "Ordered milestones and acceptance criteria.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "goal": {
+      "type": "string",
+      "description": "Overall goal and acceptance criteria."
     }
   }
 }
@@ -2864,6 +2882,19 @@ Inspect automatic dispatch and current tree capacity.
 
 Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-agent-team/src/index.ts)
 
+### `team_schedule_wait`
+
+Lead only. Wait for a decision event or incoming message without polling. Call alone while dispatch runs.
+
+```json
+{
+  "type": "object",
+  "properties": {}
+}
+```
+
+Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-agent-team/src/index.ts)
+
 ### `team_task_create`
 
 Create one unowned pending task on the shared Team task board.
@@ -2879,6 +2910,10 @@ Create one unowned pending task on the shared Team task board.
     "description": {
       "type": "string",
       "description": "Complete task details and acceptance criteria."
+    },
+    "phase": {
+      "type": "string",
+      "description": "Optional plan milestone. Does not block dispatch."
     },
     "blocked_by": {
       "type": "array",
@@ -3053,6 +3088,7 @@ Compare-and-set a shared task action using the latest revision from team_task_ge
         "release",
         "edit",
         "set_dependencies",
+        "escalate",
         "complete",
         "reopen",
         "reassign",
@@ -3065,7 +3101,15 @@ Compare-and-set a shared task action using the latest revision from team_task_ge
     },
     "description": {
       "type": "string",
-      "description": "Replacement details for edit."
+      "description": "Replacement details for edit or required reason for escalate."
+    },
+    "output": {
+      "type": "string",
+      "description": "Result or handoff for edit, set_dependencies or complete."
+    },
+    "phase": {
+      "type": "string",
+      "description": "Optional plan milestone. Does not block dispatch."
     },
     "blocked_by": {
       "type": "array",

@@ -9,8 +9,8 @@
   en: 1387c4505dde2faf
   zh: 48570fa1c13d6910
 /session-persistence-event-catalog/persistence-type-fingerprints:
-  en: ef385f99adc41853
-  zh: a0b6818870d09620
+  en: b7353ca32c052d33
+  zh: 737a403b262ed9c0
 /session-persistence-event-catalog/event-envelope:
   en: dca22aee6198fb9f
   zh: af68e3e4c44ee5c7
@@ -1386,14 +1386,14 @@
   en: 08b96ec605a7e94f
   zh: 9f85082ceefc5244
 /session-persistence-event-catalog/resolved-persistence-types/teamresource~2:
-  en: a29d5805ef23e92d
-  zh: 1a5665fb5ea52bff
+  en: f7c5b62d4f3886e0
+  zh: c5454ead706e09c8
 /session-persistence-event-catalog/resolved-persistence-types/teamschedule:
-  en: 725492719275a1f8
-  zh: c765687ed91dc5fd
+  en: 62a9c6b6368d0e22
+  zh: fb3d277c7c12038e
 /session-persistence-event-catalog/resolved-persistence-types/teamtasksnapshot:
-  en: add6be1376c27922
-  zh: fdf22ec6e436bc7e
+  en: 81b9f9c19a56e40e
+  zh: eabc195608a005cb
 /session-persistence-event-catalog/resolved-persistence-types/teamtaskstatus:
   en: 48db7f5892ca997d
   zh: a7be6356d89de735
@@ -2190,11 +2190,11 @@
   en: 5492e0c4c0dffff5
   zh: 00e2424fc2172cca
 /session-persistence-event-catalog/resolved-persistence-types/role-user:
-  en: 8658999dacb0572c
-  zh: 5cec7f7b05e7350a
+  en: 6a0ccfa56e2a7c20
+  zh: c9462a01eb16f64a
 /session-persistence-event-catalog/resolved-persistence-types/schedule-teamid:
-  en: d53099d2ec5c3a01
-  zh: 063b2a2ebb229220
+  en: db7d296011e5a512
+  zh: d595f77f7cd44733
 /session-persistence-event-catalog/resolved-persistence-types/sessionformatversion-sessionid-throughseq:
   en: d4072af3d64b92b9
   zh: 92bd851e6caf0cd3
@@ -2208,11 +2208,11 @@
   en: 1ee303b970dc22cf
   zh: eab48d0783775a6c
 /session-persistence-event-catalog/resolved-persistence-types/targets:
-  en: 1254aed1ef65499f
-  zh: 1087b657ba08c02f
+  en: d22e8c0bb5ab94e3
+  zh: c430864a50dee3f1
 /session-persistence-event-catalog/resolved-persistence-types/task-teamid-version:
-  en: db0f8c6e89f08e65
-  zh: d87b8527824e7949
+  en: e5d42a5e9b4d907d
+  zh: d81eb7e0c00899bd
 /session-persistence-event-catalog/resolved-persistence-types/todos:
   en: a2df4f7e74b65a97
   zh: 836ed99b69f914b1
@@ -2385,14 +2385,14 @@
   en: 4bfdcf118ba2935f
   zh: 7e1db2161ad198a8
 /session-persistence-event-catalog/resolved-persistence-types/type-team-resource-wait:
-  en: c3b0097f70274d14
-  zh: c00e05d482a7a9ba
+  en: f500a96fef5cafa3
+  zh: 2338f0412ccfd30c
 /session-persistence-event-catalog/resolved-persistence-types/type-team-schedule:
-  en: e27b95defc5aadd2
-  zh: a8cf3621891fbbba
+  en: 175d15aaef97340f
+  zh: d69dd21508d0c4e9
 /session-persistence-event-catalog/resolved-persistence-types/type-team-task:
-  en: 842dbd5df30b8672
-  zh: 87fc33c590d0fe7a
+  en: b09c7688b160020c
+  zh: e02d8a491c268c7d
 /session-persistence-event-catalog/resolved-persistence-types/type-text-chunks:
   en: 01bedf6408ef17fe
   zh: d6561ac1405a91a5

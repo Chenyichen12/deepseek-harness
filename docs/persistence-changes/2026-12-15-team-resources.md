@@ -9,7 +9,7 @@ English | [中文](2026-12-15-team-resources.zh.md)
 
 ## Summary
 
-Team tasks record their creator, split source, file access and dispatch status. The Team log also records pending access changes and scheduler reports.
+Team tasks record their creator, split source, phase, output, file access and dispatch status. The Team log also records pending access changes and scheduler reports with optional milestones.
 
 ## Table of Contents
 
@@ -44,11 +44,11 @@ changes:
     decision: same-version
   - root: "event:team/schedule"
     previous: null
-    after: "e20d6f144495276286d7bc41247a667dea0c7b60b754b6966723c5097920fdb2"
+    after: "65c46d9ae8c2bfa252f8a6b0d4e586b08c47b5241e4083428d91b5f4a7106a97"
     decision: same-version
   - root: "event:team/task"
     previous: "2026-11-02-team-task-owner-names"
-    after: "97f98c32cdf99d2464984b889dce1e0575d867003e009ec919738382b59ab0f3"
+    after: "5e09d107f7774dfd62e4741e7a7ea044d83382b7f944c5fb5a4fe4864e9f53c5"
     decision: same-version
   - root: "event:user/message"
     previous: "2026-11-25-latest-reminder-source"
@@ -59,12 +59,12 @@ changes:
 <a id="compatibility"></a>
 ## Compatibility
 
-Current readers accept version 2 task snapshots and interpret legacy write scopes as directory prefixes. Missing creator and source data remain absent. Version 3 distinguishes the new records. Earlier Team readers refuse unsupported task versions, and earlier Session readers refuse unknown required events. The team-notice source attributes ordinary logged text to the scheduler and grants no permissions. Older message consumers can display that text without interpreting its new source. Saved schedules may include the writer threshold. When absent, the board uses five writers.
+Current readers accept version 2 task snapshots and interpret legacy write scopes as directory prefixes. Missing creator and source data remain absent. Version 3 distinguishes the new records. Earlier Team readers refuse unsupported task versions, and earlier Session readers refuse unknown required events. The team-notice source attributes ordinary logged text to the scheduler and grants no permissions. Older message consumers can display that text without interpreting its new source. Saved schedules may include the writer threshold. When absent, the board uses five writers. Tasks without a phase or output and schedules without a plan retain those omissions. The new fields do not grant access or change task prerequisites.
 
 <a id="verification"></a>
 ## Verification
 
-Focused Vitest runs covered the Team board, tools, client and tool catalog. All 349 tests passed, including version 2 replay, checkpoint recovery, shared reads, rejected upgrades and automatic dispatch of member-created work.
+The 90 tests in the Team projection, persistence and board suites passed, including historical replay, checkpoint recovery, resource negotiation and resuming tasks with partial output.
 
 <a id="dev-note"></a>
 ## Dev Note
