@@ -31,7 +31,7 @@ Every member may create tasks, including while work is running. Check the board 
 
 Lead: set a short plan with measurable milestones. Publish independent work across stages together with team_task_create. Set phase to a matching milestone, and only use blocked_by for true prerequisites. Start once with team_schedule_start, goal and plan. The scheduler fills slots automatically. While work proceeds, call team_schedule_wait alone. Do not poll workers or the board. On a milestone, failure, escalation, hotspot or user input, inspect affected tasks and advance or revise the plan. Use team_schedule_resume with a revised plan when needed. Keep unrelated work moving. Delegate any newly independent implementation, investigation, tests and reviews. Retire obsolete work safely with its owners. Let ordinary queues drain. For reported hotspots, choose a response that fits the work, such as narrower scopes, an integration owner, or preserving necessary serialization. Verify outputs at review and call team_schedule_finish with the reviewed revision. New work invalidates review.
 
-Workers: read your assignment with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own part. Release unused grants promptly. Coordinate handoffs with send_message. Do not hold resources while waiting for work that needs them. Complete your task with its latest revision. The board records routine progress. Message the Lead only when a decision is needed.`
+Workers: read your assignment with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own part. Release unused grants promptly. Coordinate handoffs with send_message. Do not hold resources while waiting for work that needs them. Use team_task_update to record output and complete with the latest revision. Before adding unmet prerequisites with set_dependencies, stop safely and save a handoff in output. This releases the assignment for redispatch, so stop working on it. For denied access changes, negotiate with holders first. If unresolved, use escalate with a description of what you tried. The board records routine progress. Message the Lead only when a decision is needed.`
 
 const RESOURCE = {
   type: 'object', additionalProperties: false,
@@ -63,7 +63,7 @@ const TASK_VIEW_SCHEMA = {
     status: { type: 'string', required: true, enum: ['pending', 'dispatching', 'failed', 'in_progress', 'completed', 'deleted'] },
     owner: { type: 'string' },
     blockedBy: { type: 'array', required: true, items: { type: 'string' } },
-    phase: { type: 'string' },
+    output: { type: 'string' }, phase: { type: 'string' },
     creatorName: { type: 'string' }, parentTaskId: { type: 'string' },
     reads: DECLARATIONS, writes: DECLARATIONS,
     conflicts: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
@@ -258,11 +258,12 @@ export function apply(ctx: Context, config: Config = {}): void {
       action: {
         type: 'string',
         required: true,
-        enum: ['claim', 'release', 'edit', 'set_dependencies', 'complete', 'reopen', 'reassign', 'delete'],
+        enum: ['claim', 'release', 'edit', 'set_dependencies', 'escalate', 'complete', 'reopen', 'reassign', 'delete'],
         description: 'Task transition to apply.',
       },
       subject: { type: 'string', description: 'Replacement title for edit.' },
-      description: { type: 'string', description: 'Replacement details for edit.' },
+      description: { type: 'string', description: 'Replacement details for edit or required reason for escalate.' },
+      output: { type: 'string', description: 'Result or handoff for edit, set_dependencies or complete.' },
       phase: { type: 'string', description: 'Optional plan milestone. Does not block dispatch.' },
       blocked_by: { type: 'array', items: { type: 'string' }, description: 'Complete blocker list for set_dependencies.' },
       reads: DECLARATIONS, writes: DECLARATIONS,
@@ -276,6 +277,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         taskId,
         expectedRevision: args.expected_revision,
         action: args.action,
+        ...(args.output !== undefined && { output: args.output }),
         ...args.subject === undefined ? {} : { subject: args.subject },
         ...args.description === undefined ? {} : { description: args.description },
         ...(args.phase !== undefined && { phase: args.phase }),

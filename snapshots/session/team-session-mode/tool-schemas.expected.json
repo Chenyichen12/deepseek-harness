@@ -75,6 +75,10 @@
               "type": "string",
               "description": "Complete task details and acceptance criteria."
             },
+            "phase": {
+              "type": "string",
+              "description": "Optional plan milestone. Does not block dispatch."
+            },
             "blocked_by": {
               "type": "array",
               "description": "Task ids that must complete first.",
@@ -233,6 +237,7 @@
                 "release",
                 "edit",
                 "set_dependencies",
+                "escalate",
                 "complete",
                 "reopen",
                 "reassign",
@@ -245,7 +250,15 @@
             },
             "description": {
               "type": "string",
-              "description": "Replacement details for edit."
+              "description": "Replacement details for edit or required reason for escalate."
+            },
+            "output": {
+              "type": "string",
+              "description": "Result or handoff for edit, set_dependencies or complete."
+            },
+            "phase": {
+              "type": "string",
+              "description": "Optional plan milestone. Does not block dispatch."
             },
             "blocked_by": {
               "type": "array",

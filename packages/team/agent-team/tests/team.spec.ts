@@ -932,6 +932,57 @@ describe('Task-board persistence', () => {
 })
 
 
+describe('Team worker updates', () => {
+  it('returns a paused assignment to the queue with its output and releases all grants', async () => {
+    const { ctx, lead } = await setup([])
+    const worker = await resident(ctx, lead, 'discoverer')
+    const board = ctx.agentTeams
+    const task = await board.createTask(lead, { subject: 'work', description: 'work', phase: 'Build', writeScopes: ['src'] })
+    await board.updateTask(worker, { action: 'claim', taskId: task.id, expectedRevision: 1 })
+    const dep = await board.createTask(worker, { subject: 'prep', description: 'prep', parentTaskId: task.id, writeScopes: ['src/a'] })
+    expect(dep.phase).toBe('Build')
+    const change = {
+      action: 'set_dependencies', taskId: task.id, expectedRevision: 2, blockedBy: [dep.id], output: 'partial work',
+    } as const
+    await expect(board.updateTask(lead, change)).rejects.toMatchObject({ code: 'TEAM_TASK_BLOCKED' })
+    const yielded = await board.updateTask(worker, change)
+    expect(yielded).toMatchObject({ status: 'pending', ready: false, revision: 3, output: 'partial work' })
+    expect(yielded.ownerId).toBeUndefined()
+    expect(board.getTask(lead, dep.id).ready).toBe(true)
+    await board.updateTask(lead, { action: 'claim', taskId: dep.id, expectedRevision: 1 })
+    await board.updateTask(lead, { action: 'complete', taskId: dep.id, expectedRevision: 2, output: 'prepared' })
+    expect(board.getTask(worker, task.id)).toMatchObject({ ready: true, output: 'partial work' })
+    await board.updateTask(worker, { action: 'claim', taskId: task.id, expectedRevision: 3 })
+    await board.updateTask(worker, { action: 'edit', taskId: task.id, expectedRevision: 4, output: 'nearly done' })
+    await board.updateTask(worker, { action: 'complete', taskId: task.id, expectedRevision: 5, output: 'done' })
+    expect(durable(lead).tasks.map(item => item.output)).toEqual(['done', 'prepared'])
+  })
+
+  it('escalates an unresolved wait once and rejects stale help requests after the holder releases', async () => {
+    const { ctx, lead } = await setup([])
+    const board = ctx.agentTeams
+    const worker = await resident(ctx, lead, 'requester')
+    const a = await board.createTask(lead, { subject: 'a', description: 'a', writeScopes: ['src/a'] })
+    const b = await board.createTask(lead, { subject: 'b', description: 'b', writeScopes: ['src/b'] })
+    await board.updateTask(worker, { action: 'claim', taskId: a.id, expectedRevision: 1 })
+    await board.updateTask(lead, { action: 'claim', taskId: b.id, expectedRevision: 1 })
+    const notice = vi.spyOn(lead, 'steer')
+    const edit = { taskId: a.id, action: 'edit', expectedRevision: 2, writeScopes: ['src'] } as const
+    await expect(board.updateTask(worker, edit)).rejects.toMatchObject({ code: 'TEAM_RESOURCE_CONFLICT' })
+    expect(notice).not.toHaveBeenCalled()
+    const help = { taskId: a.id, action: 'escalate', description: 'unable to split', expectedRevision: 2 } as const
+    await expect(board.updateTask(lead, help)).rejects.toMatchObject({ code: 'TEAM_TASK_UNAUTHORIZED' })
+    await expect(board.updateTask(worker, help)).resolves.toMatchObject({ revision: 2, conflicts: [{ taskId: b.id }] })
+    await board.updateTask(worker, help)
+    expect(notice).toHaveBeenCalledTimes(1)
+    await board.updateTask(lead, { action: 'complete', taskId: b.id, expectedRevision: 2 })
+    await expect(board.updateTask(worker, help)).rejects.toMatchObject({ code: 'TEAM_TASK_INVALID_TRANSITION' })
+    const granted = await board.updateTask(worker, edit)
+    expect(granted.conflicts).toBeUndefined()
+    expect(granted.writeScopes).toEqual(['src'])
+  })
+})
+
 describe('Team automatic dispatch', () => {
   it('waits through worker progress and wakes once when a milestone completes', async () => {
     const { ctx, lead } = await setup(['hang', 'hang', 'hang'])

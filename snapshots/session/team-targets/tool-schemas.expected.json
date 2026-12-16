@@ -455,6 +455,13 @@
           "revision": {
             "type": "integer",
             "description": "Reviewed schedule revision for finish."
+          },
+          "plan": {
+            "type": "array",
+            "description": "Ordered milestones and acceptance criteria.",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }
@@ -468,6 +475,13 @@
           "revision": {
             "type": "integer",
             "description": "Reviewed schedule revision for finish."
+          },
+          "plan": {
+            "type": "array",
+            "description": "Ordered milestones and acceptance criteria.",
+            "items": {
+              "type": "string"
+            }
           },
           "goal": {
             "type": "string",
@@ -490,6 +504,14 @@
       }
     },
     {
+      "name": "team_schedule_wait",
+      "description": "Lead only. Wait for a decision event or incoming message without polling. Call alone while dispatch runs.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
       "name": "team_task_create",
       "description": "Create one unowned pending task on the shared Team task board.",
       "parameters": {
@@ -502,6 +524,10 @@
           "description": {
             "type": "string",
             "description": "Complete task details and acceptance criteria."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional plan milestone. Does not block dispatch."
           },
           "blocked_by": {
             "type": "array",
@@ -661,6 +687,7 @@
               "release",
               "edit",
               "set_dependencies",
+              "escalate",
               "complete",
               "reopen",
               "reassign",
@@ -673,7 +700,15 @@
           },
           "description": {
             "type": "string",
-            "description": "Replacement details for edit."
+            "description": "Replacement details for edit or required reason for escalate."
+          },
+          "output": {
+            "type": "string",
+            "description": "Result or handoff for edit, set_dependencies or complete."
+          },
+          "phase": {
+            "type": "string",
+            "description": "Optional plan milestone. Does not block dispatch."
           },
           "blocked_by": {
             "type": "array",

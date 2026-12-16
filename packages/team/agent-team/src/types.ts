@@ -130,6 +130,8 @@ export type TeamActivity =
 
 /** Fields absent from historical task records. */
 interface TaskDetails {
+  /** Latest worker result or handoff notes. */
+  readonly output?: string
   readonly phase?: string
   readonly createdBy?: SessionId
   readonly creatorName?: string
@@ -249,6 +251,7 @@ export type TeamTaskAction =
   | 'release'
   | 'edit'
   | 'set_dependencies'
+  | 'escalate'
   | 'complete'
   | 'reopen'
   | 'reassign'
@@ -256,6 +259,7 @@ export type TeamTaskAction =
 
 /** Compare-and-set mutation of one shared task. */
 export interface UpdateTeamTaskRequest {
+  readonly output?: string
   readonly phase?: string
   readonly taskId: TeamTaskId
   readonly expectedRevision: number

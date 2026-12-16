@@ -37,6 +37,8 @@ const TASK_GRAPH_ERROR_CODES: Record<TeamTaskGraphViolation, string> = {
 
 /** Owns Team task limits, authorization, transitions, and derived views. */
 export class TeamTaskBoard {
+  private readonly reported = new WeakMap<TeamTaskSnapshot, string>()
+
   /**
    * @param ctx - subagent discovery for task assignees.
    * @param journal - authoritative Lead-log transaction owner.
@@ -130,7 +132,7 @@ export class TeamTaskBoard {
    * @param root - live subagent tree root owning the board.
    * @param request - task identity, expected revision, action, and action fields.
    * @param signal - cancellation before append; omitted means no cancellation.
-   * @returns the committed next task revision.
+   * @returns the committed next task revision, or the unchanged wait on escalation.
    */
   async update(
     caller: Agent,
@@ -159,6 +161,9 @@ export class TeamTaskBoard {
       const authorizeOwner = (): void => {
         if (!lead && !owner) throw new TeamError('task mutation requires its owner or Team Lead', 'TEAM_TASK_UNAUTHORIZED')
       }
+      if (request.output !== undefined && !['edit', 'complete', 'set_dependencies'].includes(request.action)) {
+        throw new TeamError('output requires edit, complete or set_dependencies', 'TEAM_INVALID_ARGUMENT')
+      }
       let next: TeamTaskSnapshot
       switch (request.action) {
         case 'claim': {
@@ -183,9 +188,10 @@ export class TeamTaskBoard {
           break
         case 'edit': {
           authorizeOwner()
-          if (request.phase === undefined && request.subject === undefined && request.description === undefined &&
+          if (request.output === undefined && request.phase === undefined &&
+            request.subject === undefined && request.description === undefined &&
             request.writeScopes === undefined && request.reads === undefined && request.writes === undefined) {
-            throw new TeamError('task edit requires subject, description, or write_scopes', 'TEAM_INVALID_ARGUMENT')
+            throw new TeamError('task edit requires changed text, phase, output or resources', 'TEAM_INVALID_ARGUMENT')
           }
           const declarations = declarationsForWorkspace({
             reads: request.reads ?? current.reads ?? [],
@@ -207,10 +213,36 @@ export class TeamTaskBoard {
           authorizeOwner()
           if (request.blockedBy === undefined) throw new TeamError('set_dependencies requires blocked_by', 'TEAM_INVALID_ARGUMENT')
           next = { ...current, blockedBy: this.dependencies(request.blockedBy, state, current.id) }
+          if (holds(current) && !taskReady(state, next)) {
+            if (!owner) throw new TeamError('Ask the worker to stop and yield with set_dependencies', 'TEAM_TASK_BLOCKED')
+            next = this.withoutOwner({ ...next, status: 'pending' })
+          }
           break
+        case 'escalate': {
+          if (!owner || lead) throw new TeamError('Only the assigned worker can escalate a resource wait', 'TEAM_TASK_UNAUTHORIZED')
+          const reason = requiredText(request.description ?? '', 'description', 16_384)
+          const wait = state.waits?.find(w => w.taskId === current.id && w.revision === current.revision)
+          const blockers = wait ? conflicts({ ...current, ...wait }, state.tasks.filter(holds)) : []
+          if (!blockers.length) {
+            throw new TeamError('No unresolved resource wait. Retry the requested edit if needed.', 'TEAM_TASK_INVALID_TRANSITION')
+          }
+          const key = JSON.stringify(blockers)
+          if (this.reported.get(current) !== key) {
+            this.ctx.subagents.rootOf(caller)
+            root.steer(createUserMessage({
+              source: { kind: 'team-notice', teamId: state.id },
+              content: [{ type: 'text', text: 'Resource negotiation failed for ' + current.id +
+                '. Coordinate the waiting tasks. Blockers: ' + key + '. Worker report: ' + reason }],
+            }))
+            this.reported.set(current, key)
+            this.ctx.logger.info('team/escalation ' + JSON.stringify({ teamId: state.id, taskId: current.id, blockers }))
+          }
+          return projectTaskView(state, current)
+        }
         case 'complete':
           authorizeOwner()
           if (current.status !== 'in_progress') throw new TeamError('only an in-progress task can complete', 'TEAM_TASK_INVALID_TRANSITION')
+          if (!taskReady(state, current)) throw new TeamError('Resolve unfinished dependencies before completion', 'TEAM_TASK_BLOCKED')
           next = { ...current, status: 'completed' }
           break
         case 'reopen':
@@ -250,6 +282,7 @@ export class TeamTaskBoard {
       }
       const task: TeamTaskSnapshot = {
         ...next,
+        ...(request.output !== undefined && { output: requiredText(request.output, 'output', 16_384) }),
         revision: current.revision + 1,
       }
       this.assertTaskGraph(state, task)
@@ -278,7 +311,9 @@ export class TeamTaskBoard {
           if (!await this.ctx.sessions.flush(root.session)) throw new TeamError('Check resource wait status', 'TEAM_TASK_PERSISTENCE_UNCONFIRMED')
           const latest = this.journal.state(root)
           const cycle = waitCycle(wait, latest.waits ?? [], latest.tasks)
-          if (cycle.length) {
+          const cycleKey = JSON.stringify(cycle.map(t => [t.id, t.revision]).sort())
+          if (cycle.length && this.reported.get(current) !== cycleKey) {
+            for (const participant of cycle) this.reported.set(participant, cycleKey)
             const text = 'Resource wait cycle: ' + cycle.map(t => t.id).join(' → ') +
               '. Coordinate with send_message. The last requester should stop work safely and release before retrying.'
             for (const id of new Set([root.id, ...cycle.flatMap(t => t.ownerId ? [t.ownerId] : [])])) {
@@ -288,7 +323,7 @@ export class TeamTaskBoard {
             }
           }
         }
-        if (blocked.length) throw new TeamError(JSON.stringify({ conflicts: blocked, next: 'Use send_message to coordinate before retrying.' }), 'TEAM_RESOURCE_CONFLICT')
+        if (blocked.length) throw new TeamError(JSON.stringify({ conflicts: blocked, next: 'Coordinate via send_message. Retry after release or escalate with a description if negotiation fails.' }), 'TEAM_RESOURCE_CONFLICT')
       }
       signal?.throwIfAborted()
       // Queueing and assignee discovery may outlive the caller.
@@ -300,7 +335,7 @@ export class TeamTaskBoard {
         throw error
       }
       logChange('applied')
-      return projectTaskView(state, task)
+      return projectTaskView(this.journal.state(root), task)
     })
   }
 
