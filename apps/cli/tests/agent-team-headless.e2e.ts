@@ -104,6 +104,27 @@ async function runTeam(cwd: string, prompt: string, hold?: { budgetMs: number; w
   return { stdout: result.stdout, parsed }
 }
 
+/** Match the Lead's model-visible decisions to the wait calls in its persisted session. */
+function waitEvents(log: Record<string, unknown>[]) {
+  const ids = new Set<string>()
+  const events: unknown[] = []
+  for (const { type, data } of log) {
+    if (type === 'user/message') expect(data).not.toMatchObject({ source: { kind: 'team-notice' } })
+    if (type === 'tool/call') {
+      const { name, callId } = data as { name: string; callId: string }
+      if (name === 'team_schedule_wait') ids.add(callId)
+    }
+    if (type !== 'tool/result') continue
+    const { message } = data as { message: { toolCallId: string; content: { type: string; text?: string }[] } }
+    if (!ids.has(message.toolCallId)) continue
+    const text = message.content.find(block => block.type === 'text')?.text
+    if (!text) throw new Error('Missing Lead decision')
+    events.push((JSON.parse(text) as { event: unknown }).event)
+  }
+  expect(events).toHaveLength(ids.size)
+  return events
+}
+
 /** All offsets use the first task's publication in the Lead log. Revisions keep the same execution interval. */
 function holdMetrics(log: Record<string, unknown>[]) {
   const events = log.filter(e => e.type === 'team/task').map(e => ({
@@ -145,6 +166,36 @@ function holdMetrics(log: Record<string, unknown>[]) {
 }
 
 describe('dsh run with Agent Teams enabled', () => {
+  it('delivers one queued escalation per Lead wait in arrival order before final review', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'dsh-team-decisions-'))
+    try {
+      const { stdout, parsed } = await runTeam(cwd, 'TEAM_FIFO_REPOSITORY')
+      expect(stdout).toContain('TEAM_FIFO_OK')
+      expect(await readFile(join(cwd, 'shared.js'), 'utf8')).toBe('export const shared = 7\n')
+      const root = parsed.find(log => log[0]?.parentSession === undefined)!
+      expect(waitEvents(root)).toMatchObject([
+        { sequence: 1, kind: 'worker_escalation', taskId: 'task-3' },
+        { sequence: 2, kind: 'worker_escalation', taskId: 'task-4' },
+        { sequence: 3, kind: 'worker_escalation', taskId: 'task-2' },
+        { sequence: 4, kind: 'schedule_review' },
+      ])
+      expect(root.filter(e => e.type === 'tool/call').map(e => (e.data as { name: string }).name)).toEqual([
+        'team_task_create', 'team_task_create', 'team_task_create', 'team_task_create',
+        'team_schedule_start', 'team_schedule_wait', 'team_graph', 'team_schedule_wait', 'team_schedule_wait',
+        'send_message', 'team_schedule_wait', 'team_schedule_finish',
+      ])
+      const tasks = root.filter(e => e.type === 'team/task').map(e => (e.data as { task: TeamTaskSnapshot }).task)
+      const release = tasks.findIndex(task => task.status === 'completed')
+      expect(tasks[release]?.id).toBe('task-1')
+      const granted = tasks.filter(task => task.reads?.some(r => r.path === 'shared.js') && task.status === 'in_progress')
+      expect(granted.map(task => task.id).sort()).toEqual(['task-2', 'task-3', 'task-4'])
+      expect(granted.every(task => tasks.indexOf(task) > release)).toBe(true)
+      expect(tasks.filter(task => task.status === 'completed')).toHaveLength(4)
+    } finally {
+      await rm(cwd, { recursive: true, force: true, maxRetries: 3 })
+    }
+  })
+
   // Scale both production thresholds down by 1200 for a short, offline run.
   it.each(['baseline', 'review', 'proactive'])('reviews a long resource hold with %s handoff', async (strategy) => {
     const proactive = strategy === 'proactive'
@@ -167,10 +218,10 @@ describe('dsh run with Agent Teams enabled', () => {
       expect(await readFile(join(cwd, 'src/right.js'), 'utf8')).toBe('export const right = 8\n')
 
       const root = parsed.find(log => log[0]?.parentSession === undefined)!
-      const notices = root.filter(e => e.type === 'user/message' &&
-        (e.data as { source: { kind: string } }).source.kind === 'team-notice' && JSON.stringify(e.data).includes('Resource hold review'))
-      expect(notices).toHaveLength(review ? 1 : 0)
-      if (review) expect(JSON.stringify(notices[0]?.data)).toContain('path:shared.js')
+      expect(waitEvents(root)).toMatchObject([
+        ...(review ? [{ kind: 'resource_hold_review', taskId: 'task-1', hold: { resource: 'path:shared.js' } }] : []),
+        { kind: 'schedule_review' },
+      ])
       const calls = root.filter(e => e.type === 'tool/call').map(e => (e.data as { name: string }).name)
       expect(calls).toEqual([
         'team_task_create', 'team_schedule_start', 'team_schedule_wait',
@@ -212,6 +263,7 @@ describe('dsh run with Agent Teams enabled', () => {
       expect(await readFile(join(cwd, 'index.js'), 'utf8')).toBe('export const sum = 22\n')
 
       const root = parsed.find(log => log[0]?.parentSession === undefined)!
+      expect(waitEvents(root)).toMatchObject([{ sequence: 1, kind: 'schedule_review' }])
       const tasks = root.filter(event => event.type === 'team/task').map(event => (event.data as { task: TeamTaskSnapshot }).task)
       expect(tasks.every(task => task.blockedBy.length === 0)).toBe(true)
       const firstCompletion = tasks.findIndex(task => task.status === 'completed')

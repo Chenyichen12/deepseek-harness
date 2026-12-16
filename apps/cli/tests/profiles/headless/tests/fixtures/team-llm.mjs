@@ -2,7 +2,7 @@
 
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import { HoldReviewScript, RepositoryScript } from './team-graph-script.mjs'
+import { DecisionScript, HoldReviewScript, RepositoryScript } from './team-graph-script.mjs'
 
 let nextCall = 0
 
@@ -208,6 +208,7 @@ class TeamFixtureAdapter extends LlmAdapter {
     const parentId = role?.match(/You are a subagent delegated by agent "([^"]+)"/u)?.[1]
     const task = taskContent?.filter(block => block.type === 'text').map(block => block.text).join('\n')
     if (!this.repository && task === 'TEAM_GRAPH_REPOSITORY') this.repository = new RepositoryScript()
+    if (!this.repository && task === 'TEAM_FIFO_REPOSITORY') this.repository = new DecisionScript()
     if (this.repository) {
       const step = await this.repository.step(options, latestToolText(options.messages))
       yield* step.done ? textChunks(step.value) : toolChunks([step.value])
@@ -240,6 +241,7 @@ export function apply(ctx, config = {}) {
   })
   const implementerWaiting = Promise.withResolvers()
   const leadWaiting = Promise.withResolvers()
+  const adapter = new TeamFixtureAdapter(config.holdScenario)
   for (const gate of [implementerWaiting, leadWaiting]) void gate.promise.catch(() => undefined)
   ctx.effect(() => () => {
     implementerWaiting.reject(new Error('Team fixture disposed before implementer wait'))
@@ -250,11 +252,14 @@ export function apply(ctx, config = {}) {
       await Promise.all([implementerWaiting.promise, leadWaiting.promise])
     }
     const result = next()
+    if (exec.name === 'team_schedule_wait' && adapter.repository instanceof DecisionScript) {
+      adapter.repository.waitStarted.resolve()
+    }
     if (exec.name === 'wait_agent') {
       if (exec.agent.session.header.origin === 'subagent') implementerWaiting.resolve()
       else leadWaiting.resolve()
     }
     return result
   })
-  ctx.llm.registerAdapter(['deepseek-official'], new TeamFixtureAdapter(config.holdScenario))
+  ctx.llm.registerAdapter(['deepseek-official'], adapter)
 }

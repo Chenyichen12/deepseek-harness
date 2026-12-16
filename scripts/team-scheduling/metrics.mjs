@@ -1,4 +1,8 @@
-/** Summarize observed activity using the same session evidence for both checkouts. */
+/**
+ * Summarize observed activity using the same session evidence for both checkouts.
+ * hotspotNotices counts Lead inbox notices and delivered write_hotspot decisions.
+ * A new decision separates two checks even when no task revision has changed.
+ */
 import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,6 +29,16 @@ function blocked(t, grantsHeld) {
     grants(t).some(a => [...grants(peer), ...peer.reads ?? []].some(b => overlap(a,b))) ||
     (t.reads ?? []).some(a => grants(peer).some(b => overlap(a,b)))
   ))
+}
+function decisionKind(message) {
+  const [block] = message.content
+  if (block?.type !== 'text') return
+  let value
+  try { value = JSON.parse(block.text) } catch (error) {
+    if (error instanceof SyntaxError) return
+    throw error
+  }
+  if (typeof value?.event?.kind === 'string') return value.event.kind
 }
 function summarize(label) {
   if (!/^[a-z0-9_-]+$/i.test(label)) throw new Error('Invalid run label')
@@ -69,6 +83,8 @@ function summarize(label) {
       }
       if (['team/task','team/resource-wait','team/schedule','subagent/catalog','user/message'].includes(type)) revision++
       if (lead && type === 'team/schedule') schedule = data.schedule.status
+      if (lead && type === 'user/message' && data.source?.kind === 'team-notice' &&
+        /hotspot/i.test(JSON.stringify(data.content))) hotspotNotices++
       if (type === 'tool/call') {
         const { name, callId } = data
         if (lead && name === 'wait_agent') waitCalls++
@@ -97,6 +113,11 @@ function summarize(label) {
       const m = data.message
       const call = calls.get(m.toolCallId)
       if (!call) continue
+      if (lead && call.name === 'team_schedule_wait' && !m.isError) {
+        const kind = decisionKind(m)
+        if (kind) revision++
+        if (kind === 'write_hotspot') hotspotNotices++
+      }
       if (m.isError) {
         const code = data.meta?.error?.code ?? data.meta?.code
         toolErrors.push({tool:call.name, agent:header.id, time, code:typeof code==='string' ? code : null})
@@ -149,8 +170,6 @@ function summarize(label) {
   for (const { type,time,data } of root.events) {
     if (since !== undefined) waitMs += waits.size*(time-since)
     since = time
-    if (type === 'user/message' && data.source?.kind === 'team-notice' && /hotspot/i.test(JSON.stringify(data.content))) hotspotNotices++
-
     if (!['team/task','team/resource-wait'].includes(type)) continue
     if (type === 'team/resource-wait') { deniedEdits++; continue }
     const t = data.task

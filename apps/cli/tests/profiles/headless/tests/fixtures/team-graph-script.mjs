@@ -17,6 +17,20 @@ function number(text) {
   return Number(value[1])
 }
 
+function decisionAt(text, sequence) {
+  const decision = JSON.parse(text)
+  assert.equal(decision.inputPending, false)
+  assert.equal(decision.event.sequence, sequence)
+  assert.ok(decision.strategy.action.trim())
+  return decision
+}
+
+function finish(decision) {
+  assert.equal(decision.status, 'review')
+  assert.equal(decision.event.kind, 'schedule_review')
+  return call('team_schedule_finish', { revision: decision.revision })
+}
+
 function* lead() {
   // Publish the consumer first. Only the read and write declarations can order these tasks.
   yield create('Sum the exports', [left, right], [index])
@@ -36,9 +50,7 @@ function* lead() {
   assert.equal(applied.applied, true)
   assert.deepEqual(applied.after, preview.after)
   yield call('team_schedule_start', { goal: 'Build and check index.js' })
-  const decision = JSON.parse(yield call('team_schedule_wait'))
-  assert.equal(decision.status, 'review')
-  yield call('team_schedule_finish', { revision: decision.revision })
+  yield finish(decisionAt(yield call('team_schedule_wait'), 1))
   return 'TEAM_GRAPH_OK'
 }
 
@@ -166,6 +178,85 @@ async function until(gate, label) {
   }
 }
 
+/** Three readers escalate in a different order from task creation while the writer retains its grant. */
+export class DecisionScript extends TeamScript {
+  waitStarted = this.gate()
+  writerReady = this.gate()
+  handlingFirst = this.gate()
+  secondQueued = this.gate()
+  backlog = this.gate()
+  released = this.gate()
+
+  async * lead() {
+    yield create('Publish a value', [], [shared])
+    for (const label of ['A', 'B', 'C']) yield create('Verify ' + label, [], [])
+    yield call('team_schedule_start', { goal: 'Publish and verify the value' })
+    const first = decisionAt(yield call('team_schedule_wait'), 1)
+    assert.equal(first.event.kind, 'worker_escalation')
+    assert.equal(first.event.taskId, 'task-3')
+    this.handlingFirst.resolve()
+    // Both later reports arrive before the Lead asks for another decision.
+    await until(this.backlog, 'the two queued escalations')
+    const graph = JSON.parse(yield call('team_graph', { resource: shared }))
+    assert.equal(graph.edges.filter(edge => edge.reason === 'request').length, 3)
+    const second = decisionAt(yield call('team_schedule_wait'), 2)
+    const third = decisionAt(yield call('team_schedule_wait'), 3)
+    assert.deepEqual([second.event.taskId, third.event.taskId], ['task-4', 'task-2'])
+    const writer = graph.tasks.find(task => task.access === 'write')
+    for (const { status, event } of [first, second, third]) {
+      assert.equal(status, 'running')
+      assert.equal(event.kind, 'worker_escalation')
+      assert.equal(event.reason, 'Access needed by ' + event.taskId)
+      assert.deepEqual(event.conflicts.map(c => c.taskId), [writer.id])
+    }
+    yield call('send_message', { agent: writer.owner, message: 'Publish the verified value.' })
+    yield finish(decisionAt(yield call('team_schedule_wait'), 4))
+    return 'TEAM_FIFO_OK'
+  }
+
+  async * worker(task_id, history) {
+    let { revision } = JSON.parse(yield call('team_task_get', { task_id }))
+    if (task_id === 'task-1') {
+      yield write(shared, 'export const shared = 7\n')
+      this.writerReady.resolve()
+      yield call('wait_agent', { timeout_ms: 10000 })
+      assert.ok(received(history, 'agent-message', 'Publish the verified value.'))
+    } else {
+      await until(this.writerReady, 'the granted writer')
+      await until(this.waitStarted, 'the first Lead wait')
+      if (task_id === 'task-3') {
+        revision = JSON.parse(yield call('team_task_update', {
+          task_id, action: 'edit', expected_revision: revision, description: 'Identified the input to verify',
+        })).revision
+      }
+      const request = call('team_task_update', { task_id, action: 'edit', expected_revision: revision, reads: [shared] })
+      assert.match(yield request, /conflicts/u)
+      const report = call('team_task_update', {
+        task_id, action: 'escalate', expected_revision: revision, description: 'Access needed by ' + task_id,
+      })
+      if (task_id === 'task-3') {
+        yield report
+      } else if (task_id === 'task-4') {
+        await until(this.handlingFirst, 'the first decision')
+        yield report
+        yield report
+        this.secondQueued.resolve()
+      } else {
+        assert.equal(task_id, 'task-2')
+        await until(this.secondQueued, 'the second escalation')
+        yield report
+        this.backlog.resolve()
+      }
+      await until(this.released, 'the write release')
+      revision = JSON.parse(yield request).revision
+      assert.equal(number(yield read(shared)), 7)
+    }
+    yield call('team_task_update', { task_id, expected_revision: revision, action: 'complete' })
+    if (task_id === 'task-1') this.released.resolve()
+    return 'Done'
+  }
+}
+
 /** The same owner publishes two consumers in each variant of the shared file handoff. */
 export class HoldReviewScript extends TeamScript {
   published = this.gate()
@@ -178,16 +269,18 @@ export class HoldReviewScript extends TeamScript {
     this.workMs = workMs
   }
 
-  async * lead(history) {
+  async * lead() {
     yield create('Publish shared data and aggregate the parts', [file('seed.js'), ...parts], [shared, tail])
     yield call('team_schedule_start', { goal: 'Complete the shared and independent outputs' })
-    let decision = JSON.parse(yield call('team_schedule_wait'))
+    let decision = decisionAt(yield call('team_schedule_wait'), 1)
     if (decision.status === 'running') {
-      assert.ok(decision.inputPending)
-      assert.ok(received(history, 'team-notice', 'Resource hold review'))
+      assert.equal(decision.event.kind, 'resource_hold_review')
+      assert.equal(decision.event.hold.resource, 'path:shared.js')
+      assert.ok(decision.event.hold.waiting > 0)
       await until(this.published, 'both consumers')
       const graph = JSON.parse(yield call('team_graph', { resource: shared }))
       const owner = graph.tasks.find(task => task.access === 'write')
+      assert.equal(owner.id, decision.event.taskId)
       assert.equal(owner.hold.resource, 'path:shared.js')
       assert.equal(owner.hold.waiting, 2)
       assert.ok(owner.hold.reviewed)
@@ -199,10 +292,9 @@ export class HoldReviewScript extends TeamScript {
       assert.deepEqual(preview.gainedReady.sort(), ['task-2', 'task-3'])
       yield call('send_message', { agent: owner.owner, message: releaseRequest })
       this.advice.resolve()
-      decision = JSON.parse(yield call('team_schedule_wait'))
+      decision = decisionAt(yield call('team_schedule_wait'), 2)
     }
-    assert.equal(decision.status, 'review')
-    yield call('team_schedule_finish', { revision: decision.revision })
+    yield finish(decision)
     return 'TEAM_HOLD_OK'
   }
 
