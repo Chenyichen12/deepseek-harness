@@ -70,7 +70,7 @@ describe('task-board browser plugin', () => {
     const register = vi.fn<SessionPanelActivities['register']>(() => removed)
     b.ctx.provide('sessions', { list } as never)
     b.ctx.provide('sessionPanelActivities', { register } as never)
-    await vi.waitFor(() => { expect(register).toHaveBeenCalledOnce() })
+    await vi.waitFor(() => { expect(register).toHaveBeenCalledTimes(2) })
 
     const activity = register.mock.calls[0]![0]
     expect(activity.id).toBe('shared-tasks')
@@ -90,7 +90,7 @@ describe('task-board browser plugin', () => {
     off()
 
     await b.fiber.dispose()
-    expect(removed).toHaveBeenCalledOnce()
+    expect(removed).toHaveBeenCalledTimes(2)
     expect(b.contentSlot()).toBeUndefined()
     expect(t('tasks')).toBe('tasks')
   })

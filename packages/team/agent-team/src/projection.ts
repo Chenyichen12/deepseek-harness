@@ -5,13 +5,19 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionEvent, SessionEventMap, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type {
+  TeamActivity,
   TeamId,
+  TeamSchedule,
+  TeamResourceId,
+  TeamResourceWait,
   TeamProjection,
   TeamTaskSnapshot,
   TeamTaskView,
 } from './types.ts'
 import type { TeamTaskId } from './types.ts'
 import { assertTaskGraphCandidate } from './task-graph.ts'
+import { DEFAULT_WRITE_HOTSPOT_THRESHOLD, diagnose } from './diagnostics.ts'
+import { access, resourceId, resources } from './resources.ts'
 import { projectTaskView } from './task-view.ts'
 
 const nonNegativeSafeInteger = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
@@ -23,12 +29,37 @@ const teamTaskIdSchema = z.string().min(1).refine((value) => {
   const match = numericTaskIdPattern.exec(value)
   return match === null || Number.isSafeInteger(Number(match[1]))
 }, { message: 'numeric task id suffix must be a safe integer' }).transform(value => brandString<TeamTaskId>(value))
+const resourceIdSchema = z.string().min(1).transform(value => brandString<TeamResourceId>(value))
+const resourceSchema = z.object({
+  kind: z.literal('path'), path: z.string().min(1).refine(path => !/^(?:[a-z]:|\/)|\\|(?:^|\/)\.{1,2}(?:\/|$)|\/\/|\/$/iu.test(path)),
+  type: z.enum(['file', 'directory']),
+}).strict()
+const taskDetails = {
+  createdBy: sessionIdSchema.optional(), creatorName: z.string().optional(), parentTaskId: teamTaskIdSchema.optional(),
+  reads: z.array(resourceSchema).optional(), writes: z.array(resourceSchema).optional(),
+}
+const statusSchema = z.enum(['running', 'paused', 'blocked', 'review', 'finished'])
+const activitySchema = z.array(z.union([
+  z.object({ seq: nonNegativeSafeInteger, status: statusSchema }).strict(),
+  z.object({
+    seq: nonNegativeSafeInteger, taskId: teamTaskIdSchema, waiting: z.boolean(),
+    reads: z.array(resourceIdSchema), writes: z.array(resourceIdSchema),
+  }).strict(),
+]))
+const scheduleSchema = z.object({
+  writeHotspotThreshold: positiveSafeInteger.min(2).optional(),
+  goal: z.string().trim().min(1).optional(),
+  status: statusSchema,
+  running: nonNegativeSafeInteger, limit: positiveSafeInteger, revision: nonNegativeSafeInteger, reason: z.string().optional(),
+}).strict() as z.ZodType<TeamSchedule>
+
 const teamTaskSnapshotSchema = z.object({
   id: teamTaskIdSchema,
   revision: positiveSafeInteger,
   subject: z.string(),
   description: z.string(),
-  status: z.enum(['pending', 'in_progress', 'completed', 'deleted']),
+  ...taskDetails,
+  status: z.enum(['pending', 'dispatching', 'failed', 'in_progress', 'completed', 'deleted']),
   ownerId: sessionIdSchema.optional(),
   ownerName: z.string().min(1).optional(),
   blockedBy: z.array(teamTaskIdSchema),
@@ -43,7 +74,7 @@ const teamEventSelectorSchema = z.object({
 }).loose()
 
 const teamTaskEventSchema = z.object({
-  version: z.literal(2),
+  version: z.union([z.literal(2), z.literal(3)]),
   teamId: teamIdSchema,
   task: teamTaskSnapshotSchema,
 }).strict() as z.ZodType<SessionEventMap['team/task']>
@@ -55,6 +86,9 @@ const teamTaskEventSchema = z.object({
 export interface TeamState {
   /** Saved selection; absent until an explicit selection or historical task. */
   readonly enabled?: boolean
+  readonly activity?: TeamActivity[]
+  readonly schedule?: TeamSchedule
+  readonly waits?: TeamResourceWait[]
   readonly id: TeamId
   readonly tasks: readonly TeamTaskSnapshot[]
   readonly nextTaskNumber: number
@@ -81,11 +115,17 @@ export interface TeamProjectionState extends TeamState {
   readonly failure?: string
 }
 
+const waitSchema = z.object({
+  taskId: teamTaskIdSchema, revision: positiveSafeInteger, reads: z.array(resourceSchema), writes: z.array(resourceSchema),
+}).strict() as z.ZodType<TeamResourceWait>
 const teamModeSchema = z.object({ enabled: z.boolean() }).strict()
 
 const teamProjectionEntrySchema = z.object({
   inheritedEventCount: nonNegativeSafeInteger,
   enabled: z.boolean().optional(),
+  schedule: scheduleSchema.optional(),
+  activity: activitySchema.optional(),
+  waits: z.array(waitSchema).optional(),
   id: teamIdSchema,
   tasks: z.array(teamTaskSnapshotSchema),
   nextTaskNumber: positiveSafeInteger,
@@ -101,19 +141,53 @@ function parsePersisted<T>(type: 'team/task' | 'team/mode', schema: z.ZodType<T>
   }
 }
 
+function recordAccess(state: TeamProjectionState, seq: number, taskId: TeamTaskId,
+  request: TeamTaskSnapshot | TeamResourceWait, waiting: boolean) {
+  const { reads, writes } = access(request)
+  return [...(state.activity ?? []), { seq, taskId, waiting, reads: reads.map(resourceId), writes: writes.map(resourceId) }]
+}
+
 function applyProjectionEvent(state: TeamProjectionState, event: SessionEvent): TeamProjectionState {
   try {
     if (event.type === 'team/mode') {
       if (event.seq < state.inheritedEventCount) return state
       return { ...state, ...parsePersisted(event.type, teamModeSchema, event.data) }
     }
+    if (event.type === 'team/resource-wait' && state.failure === undefined) {
+      const { teamId, request } = z.object({ teamId: teamIdSchema, request: waitSchema }).strict().parse(event.data)
+      if (teamId !== state.id) return state
+      const target = state.tasks.find(t => t.id === request.taskId)
+      if (target?.status !== 'in_progress' || target.revision !== request.revision) throw new Error('Invalid Team resource request')
+      return {
+        ...state, activity: recordAccess(state, event.seq, request.taskId, request, true), tasks: [...state.tasks],
+        waits: [...(state.waits ?? []).filter(w => w.taskId !== request.taskId), request],
+      }
+    }
+    if (event.type === 'team/schedule' && state.failure === undefined) {
+      const data = z.object({ teamId: teamIdSchema, schedule: scheduleSchema }).strict().parse(event.data)
+      if (data.teamId !== state.id) return state
+      const { status } = data.schedule
+      const activity = state.schedule?.status === status ? state.activity
+        : [...(state.schedule?.status === 'finished' ? [] : state.activity ?? []), { seq: event.seq, status }]
+      return { ...state, schedule: data.schedule, ...(activity && { activity }) }
+    }
     if (state.failure !== undefined || event.type !== 'team/task') return state
     const selector = parsePersisted(event.type, teamEventSelectorSchema, event.data)
     if (selector.teamId !== state.id) return state
-    if (selector.version !== 2) {
+    if (selector.version !== 2 && selector.version !== 3) {
       throw new Error(`unsupported Agent Teams event version ${String(selector.version)}`)
     }
-    return applyTask(state, parsePersisted(event.type, teamTaskEventSchema, event.data).task)
+    const { task } = parsePersisted(event.type, teamTaskEventSchema, event.data)
+    if (selector.version === 3 && (task.status === 'dispatching' || task.status === 'in_progress') && !task.ownerId) {
+      throw new Error('An assigned Team task requires an owner')
+    }
+    const next = applyTask(state, task)
+    const previous = state.tasks.find(t => t.id === task.id)
+    if (previous && (JSON.stringify(access(previous)) !== JSON.stringify(access(task)) ||
+      state.waits?.some(w => w.taskId === task.id))) {
+      return { ...next, activity: recordAccess(state, event.seq, task.id, task, false) }
+    }
+    return next
   } catch (error: unknown) {
     /* v8 ignore next -- the owned Team transition throws Error instances. */
     return { ...state, failure: state.failure ?? (error instanceof Error ? error.message : String(error)) }
@@ -136,6 +210,10 @@ function applyTask(state: TeamProjectionState, task: TeamTaskSnapshot): TeamProj
   if (prior !== undefined && task.revision !== prior.revision + 1) {
     throw new Error(`team task "${task.id}" revision is not contiguous`)
   }
+  if (task.parentTaskId && task.parentTaskId !== prior?.parentTaskId &&
+    (prior || !state.tasks.some(parent => parent.id === task.parentTaskId && parent.status !== 'deleted'))) {
+    throw new Error('Invalid Team task source')
+  }
   assertTaskGraphCandidate(state.tasks, task)
   let nextTaskNumber = state.nextTaskNumber
   const match = numericTaskIdPattern.exec(task.id)
@@ -146,7 +224,16 @@ function applyTask(state: TeamProjectionState, task: TeamTaskSnapshot): TeamProj
       number === Number.MAX_SAFE_INTEGER ? number : number + 1,
     )
   }
-  return { ...state, enabled: state.enabled ?? true, tasks: replaceAt(state.tasks, index, task), nextTaskNumber }
+  const schedule = state.schedule
+  return {
+    ...state,
+    ...(state.waits && { waits: state.waits.filter(w => w.taskId !== task.id) }),
+    ...(schedule && { schedule: {
+      ...schedule, revision: schedule.revision + 1,
+      status: schedule.status === 'review' ? 'running' : schedule.status,
+    } }),
+    enabled: state.enabled ?? true, tasks: replaceAt(state.tasks, index, task), nextTaskNumber,
+  }
 }
 
 const teamTaskViewSchema = z.object({
@@ -154,18 +241,33 @@ const teamTaskViewSchema = z.object({
   revision: positiveSafeInteger,
   subject: z.string(),
   description: z.string(),
-  status: z.enum(['pending', 'in_progress', 'completed', 'deleted']),
+  ...taskDetails,
+  status: z.enum(['pending', 'dispatching', 'failed', 'in_progress', 'completed', 'deleted']),
   blockedBy: z.array(teamTaskIdSchema),
   writeScopes: z.array(z.string()),
   ownerId: sessionIdSchema.optional(),
   ownerName: z.string().min(1).optional(),
   ready: z.boolean(),
+  conflicts: z.array(z.object({
+    resource: resourceIdSchema, taskId: teamTaskIdSchema, owner: z.string(), access: z.enum(['read', 'write']),
+  }).strict()).optional(),
   writeScopeWarnings: z.array(z.string()),
 }).strict() as z.ZodType<TeamTaskView>
 
 const teamProjectionSchema = z.object({
+  activity: activitySchema.optional(),
+  diagnostics: z.object({
+    available: nonNegativeSafeInteger, ready: nonNegativeSafeInteger, resourceBlocked: nonNegativeSafeInteger,
+    dependencyBlocked: nonNegativeSafeInteger,
+    hotspots: z.array(z.object({ resource: resourceIdSchema, writers: z.array(teamTaskIdSchema) }).strict()),
+  }).strict().optional(),
   enabled: z.boolean(),
   tasks: z.array(teamTaskViewSchema),
+  schedule: scheduleSchema.optional(),
+  resources: z.array(z.object({
+    id: resourceIdSchema, resource: resourceSchema, readers: z.array(teamTaskIdSchema), writers: z.array(teamTaskIdSchema),
+    waitingReaders: z.array(teamTaskIdSchema), waitingWriters: z.array(teamTaskIdSchema),
+  }).strict()).optional(),
   failure: z.string().optional(),
 }).strict() as z.ZodType<TeamProjection>
 
@@ -175,6 +277,15 @@ const teamProjectionViews = new WeakMap<readonly TeamTaskSnapshot[], TeamProject
 function buildTeamProjection(state: TeamProjectionState): TeamProjection {
   return {
     enabled: state.enabled === true,
+    ...(state.activity && { activity: state.activity }),
+    ...(state.schedule && {
+      schedule: { ...state.schedule },
+      diagnostics: diagnose(state, Math.max(0, state.schedule.limit - state.schedule.running),
+        state.schedule.writeHotspotThreshold ?? DEFAULT_WRITE_HOTSPOT_THRESHOLD),
+    }),
+    ...((state.waits?.length || state.tasks.some(t => t.reads?.length || t.writeScopes.length || t.writes?.length)) && {
+      resources: resources(state.tasks, state.waits),
+    }),
     tasks: state.tasks
       .filter(task => task.status !== 'deleted')
       .map(task => projectTaskView(state, task)),
@@ -191,7 +302,7 @@ function buildTeamProjection(state: TeamProjectionState): TeamProjection {
 export function teamProjectionView(state: TeamProjectionState): TeamProjection {
   if (state.failure !== undefined) return buildTeamProjection(state)
   let view = teamProjectionViews.get(state.tasks)
-  if (view === undefined || view.enabled !== (state.enabled === true)) {
+  if (view === undefined || view.schedule?.revision !== state.schedule?.revision || view.enabled !== (state.enabled === true)) {
     view = buildTeamProjection(state)
     teamProjectionViews.set(state.tasks, view)
   }
@@ -202,11 +313,11 @@ export function teamProjectionView(state: TeamProjectionState): TeamProjection {
  * Team projection selected by the projected Session identity; the wire view
  * carries the selection and task board. Current subagents are
  * supplied separately by the existing `subagentCatalog` projection.
- * Version-7 checkpoints without owner names remain usable without backfilling.
+ * Earlier checkpoints rebuild from the task journal.
  */
 export const teamProjectionDefinition = {
   key: 'agentTeam',
-  stateVersion: 7,
+  stateVersion: 9,
   stateSchema: teamProjectionEntrySchema,
   init: (header, inheritedEventCount: SessionLogOffset) => emptyTeamState(header.id, inheritedEventCount),
   apply: applyProjectionEvent,

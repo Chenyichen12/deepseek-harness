@@ -114,6 +114,30 @@ for (const backend of backends) {
       await resumed.dispose()
     })
 
+    it('restores reservations without restarting automatic dispatch', async () => {
+      const storageRoot = mkdtempSync(join(tmpdir(), 'dsh-team-restore-'))
+      roots.push(storageRoot)
+      const id = brandString<SessionId>('resource-recovery')
+      const first = await stack(backend, storageRoot, [])
+      const lead = await first.ctx.agentLoop.create(id, { provider: 'mock', model: 'mock' })
+      const board = first.ctx.agentTeams
+      await board.setEnabled(lead, true)
+      const file = { kind: 'path', type: 'file', path: 'index.ts' } as const
+      const owner = await board.createTask(lead, { subject: 'Hold', description: 'Own file', writes: [file], reads: [] })
+      await board.updateTask(lead, { taskId: owner.id, expectedRevision: 1, action: 'claim' })
+      const reader = await board.createTask(lead, { subject: 'Wait', description: 'Read file', reads: [file], writes: [] })
+      await board.schedule(lead, 'start')
+      await first.dispose()
+      const second = await stack(backend, storageRoot, [])
+      const { agent } = await second.ctx.agents.resume({ resumeSessionId: id, agentOptions: { provider: 'mock', model: 'mock' } })
+      const restored = second.ctx.agentTeams
+      expect((await restored.schedule(agent, 'status')).status).toBe('paused')
+      expect(restored.getTask(agent, reader.id).ready).toBe(false)
+      expect(restored.listResources(agent)[0]).toMatchObject({ writers: [owner.id], waitingReaders: [reader.id] })
+      await restored.updateTask(agent, { taskId: owner.id, action: 'complete', expectedRevision: 2 })
+      expect(restored.getTask(agent, reader.id).ready).toBe(true)
+    })
+
     it('restores the saved mode and retains tasks while disabled', async () => {
       const storageRoot = mkdtempSync(join(tmpdir(), 'dsh-team-mode-'))
       roots.push(storageRoot)

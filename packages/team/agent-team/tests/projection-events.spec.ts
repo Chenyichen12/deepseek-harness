@@ -52,6 +52,21 @@ function project(rootId: SessionId, events: readonly SessionEvent[], inherited =
   return state
 }
 
+it('restores the objective and access history without executing tasks', () => {
+  const schedule = { status: 'running', running: 0, limit: 50, revision: 1 } as const
+  const saved = project(ROOT, [
+    event('team/schedule', { teamId: TEAM, schedule: { ...schedule, goal: 'Build' } }, SessionSeq(0)),
+    event('team/task', { version: 3, teamId: TEAM, task: task() }, SessionSeq(1)),
+    event('team/task', { version: 3, teamId: TEAM, task: task({ revision: 2, writeScopes: ['src'] }) }, SessionSeq(2)),
+  ])
+  const restored = teamProjectionDefinition.stateSchema.parse(saved)
+  expect(teamProjectionDefinition.wire.viewSchema.parse(teamProjectionView(restored))).toMatchObject({
+    schedule: { goal: 'Build' }, diagnostics: { available: 50, ready: 1 },
+    activity: [{ seq: 0, status: 'running' }, { seq: 2, waiting: false, writes: ['path:src'] }],
+  })
+  expect(project(ROOT, [event('team/schedule', { teamId: TEAM, schedule }, SessionSeq(0))]).failure).toBeUndefined()
+})
+
 function teamState(projected: TeamProjectionState): TeamState {
   if (projected.failure !== undefined) throw new Error(projected.failure)
   return projected
@@ -338,11 +353,11 @@ describe('Agent Teams projection events', () => {
       id: TEAM, inheritedEventCount: 0, enabled: false, nextTaskNumber: 2,
       tasks: [task({ revision: 2, status: 'completed', ownerId: CHILD, ownerName: 'reviewer/checker' })],
     })
-    expect(full.checkpoint['agentTeam']!.ver).toBe(7)
+    expect(full.checkpoint['agentTeam']!.ver).toBe(9)
     expect(teamProjectionView(state)).toMatchObject({ enabled: false, tasks: [{ status: 'completed' }] })
   })
 
-  it('reuses version-7 checkpoints without owner names and applies named task suffixes', async () => {
+  it('rebuilds version-7 checkpoints without owner names and applies named task suffixes', async () => {
     const ctx = await replayContext()
     const historicalTask = task({ ownerId: CHILD, status: 'in_progress' })
     const records = [
@@ -360,11 +375,11 @@ describe('Agent Teams projection events', () => {
     const cached = restoreCheckpoint(ctx, checkpoint, restoreLog(records.slice(0, 2))).snapshot.values
     expect(cached.agentTeam).toMatchObject({ tasks: [{ ownerId: CHILD }] })
     expect(cached.agentTeam?.tasks[0]).not.toHaveProperty('ownerName')
-    // The version-7 row resumes the fold: only the named task suffix applies.
+    // The old row is discarded when rebuilding task details.
     const restored = restoreCheckpoint(ctx, checkpoint, restoreLog(records))
     const full = restoreCheckpoint(ctx, {}, restoreLog(records))
     expect(restored).toEqual(full)
-    expect(restored.checkpoint['agentTeam']!.ver).toBe(7)
+    expect(restored.checkpoint['agentTeam']!.ver).toBe(9)
     expect(restored.snapshot.values.agentTeam).toMatchObject({ tasks: [{ ownerName: 'reviewer/checker' }] })
     const invalid = { agentTeam: { ...checkpoint.agentTeam, val: {
       ...checkpoint.agentTeam.val, tasks: [task({ ownerName: 'reviewer' })],
@@ -466,7 +481,7 @@ describe('Agent Teams projection events', () => {
       const state = project(ROOT, [memberEvent, activeMember, taskEvent, claimed, blocked, leadOwned, deleted])
       const view = teamProjectionView(state)
       expect(teamProjectionDefinition.wire.viewSchema.parse(view)).toEqual(view)
-      expect(view).toEqual({
+      expect(view).toMatchObject({
         enabled: true,
         tasks: [
           {

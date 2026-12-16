@@ -1076,6 +1076,8 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   VoiceSelection: 'read-aloud.md',
   CreateTeamTaskRequest: 'agent-team.md',
   TeamId: 'agent-team.md',
+  TeamResourceView: 'agent-team.md',
+  TeamSchedule: 'agent-team.md',
   TeamTaskId: 'agent-team.md',
   TeamTaskView: 'agent-team.md',
   TeamProjection: 'agent-team.md',

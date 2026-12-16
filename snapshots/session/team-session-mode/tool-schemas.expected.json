@@ -82,17 +82,76 @@
                 "type": "string"
               }
             },
-            "write_scopes": {
+            "reads": {
               "type": "array",
-              "description": "Advisory file or directory prefixes relative to the workspace root; no absolute paths or \"..\" segments. Omit or pass [] if no workspace files will be modified.",
               "items": {
-                "type": "string"
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "path"
+                    ]
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "type",
+                  "path"
+                ]
               }
+            },
+            "writes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "path"
+                    ]
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "type",
+                  "path"
+                ]
+              }
+            },
+            "parent_task_id": {
+              "type": "string",
+              "description": "Optional source task. Does not imply execution order."
             }
           },
           "required": [
             "subject",
-            "description"
+            "description",
+            "reads",
+            "writes"
           ]
         }
       },
@@ -123,6 +182,8 @@
               "description": "Optional exact status filter.",
               "enum": [
                 "pending",
+                "dispatching",
+                "failed",
                 "in_progress",
                 "completed"
               ]
@@ -193,11 +254,64 @@
                 "type": "string"
               }
             },
-            "write_scopes": {
+            "reads": {
               "type": "array",
-              "description": "Replacement workspace-relative write scopes for edit. Omit to keep current scopes; [] clears them.",
               "items": {
-                "type": "string"
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "path"
+                    ]
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "type",
+                  "path"
+                ]
+              }
+            },
+            "writes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "path"
+                    ]
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "type",
+                  "path"
+                ]
               }
             },
             "owner": {

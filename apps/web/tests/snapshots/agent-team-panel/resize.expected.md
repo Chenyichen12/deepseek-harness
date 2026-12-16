@@ -12,11 +12,19 @@
         - img "Pending"
         - text: Dependency task
     - listitem:
-      - button "Blocked by dependencies Responsive task with a long title that remains fully readable when expanded at the minimum supported viewport" [expanded]:
-        - img "Blocked by dependencies"
+      - button "Resource conflicts Responsive task with a long title that remains fully readable when expanded at the minimum supported viewport" [expanded]:
+        - img "Resource conflicts"
         - text: Responsive task with a long title that remains fully readable when expanded at the minimum supported viewport
       - paragraph: Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work. Check every dependency and write scope before you start work.
       - paragraph: "Owner: Unowned"
+      - strong: Created by
+      - text: lead
+      - strong: Dependencies
+      - text: task-6
+      - strong: Resource conflicts
+      - text: path:src/web/components · lead (task-4)
+      - strong: Writes
+      - text: src/web/components
     - listitem:
       - button "Completed Completed preparation":
         - img "Completed"

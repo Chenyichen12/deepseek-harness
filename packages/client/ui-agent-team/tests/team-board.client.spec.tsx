@@ -6,7 +6,7 @@ import type { TeamProjection, TeamTaskId, TeamTaskView as TeamTask } from '@deep
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import {
-  teamActivities, TeamTaskContent,
+  teamActivities, resourceActivities, TeamTaskContent,
   type TeamTaskContentProps,
 } from '../src/client/TeamBoard.tsx'
 import { en, zh } from '../src/client/locales.ts'
@@ -167,5 +167,40 @@ describe('TeamTaskContent', () => {
     fireEvent.pointerEnter(owner)
     act(() => { vi.advanceTimersByTime(500) })
     expect(screen.getByRole('tooltip').textContent).toBe(ownerId)
+  })
+})
+
+describe('Resource overview', () => {
+  it('shows occupancy, task sources and holder filters in the shared panel', () => {
+    const team: TeamProjection = {
+      enabled: true,
+      schedule: { status: 'running', revision: 3, running: 1, limit: 8, goal: 'Deliver the worker' },
+      diagnostics: {
+        ready: 0, available: 7, dependencyBlocked: 0, resourceBlocked: 1,
+        hotspots: [{ resource: 'path:src' as NonNullable<TeamProjection['resources']>[number]['id'], writers: [TASK_1, TASK_2] }],
+      },
+      activity: [{ seq: 1, status: 'running' }],
+      tasks: [
+        { ...baseTask, creatorName: 'lead' },
+        { ...baseTask, id: TASK_2, subject: 'Test the worker', status: 'pending', parentTaskId: TASK_1, creatorName: 'reviewer' },
+      ],
+      resources: [{
+        id: 'path:src' as NonNullable<TeamProjection['resources']>[number]['id'],
+        resource: { kind: 'path', type: 'directory', path: 'src' },
+        readers: [TASK_1], writers: [], waitingReaders: [], waitingWriters: [TASK_2],
+      }],
+    }
+    const itemId = resourceActivities(team, t)[0]!.id
+    const view = render(<TeamTaskContent {...{ itemId, useProjection: useProjectionOf(team), t } as TeamTaskContentProps} />)
+    expect(view.container.textContent).toContain('Deliver the worker')
+    expect(view.container.textContent).toContain(t('hotspots'))
+    expect(view.container.textContent).toContain(t('history'))
+    expect(view.container.textContent).toContain('1/8')
+    expect(view.container.textContent).toContain('Test the worker')
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'creator:reviewer' } })
+    expect(view.container.textContent).not.toContain('Implement runtime')
+    expect(view.container.textContent).toContain('Test the worker')
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'path:src' } })
+    expect(view.container.textContent).toContain('Implement runtime')
   })
 })

@@ -22,3 +22,16 @@
           - text: Agent task
         - paragraph: Created by the root agent
         - paragraph: "Owner: lead"
+        - strong: Created by
+        - text: lead
+        - strong: Writes
+        - text: src/web
+  - region "Resources":
+    - heading "Resources" [level=2]:
+      - button "Resources" [expanded]
+    - text: 1 total
+    - list:
+      - listitem:
+        - button "Waiting 0/1 · Resources 1":
+          - img "Waiting"
+          - text: 0/1 · Resources 1

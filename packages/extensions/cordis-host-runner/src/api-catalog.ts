@@ -372,7 +372,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       {
         signature: 'async createTask(caller: Agent, request: CreateTeamTaskRequest, signal?: AbortSignal): Promise<TeamTaskView>',
         description: 'Create one unowned pending task in the Team Lead log.',
-        parameters: [{ name: 'caller', description: 'exact live Team member creating the task.' }, { name: 'request', description: 'task text, blockers, and advisory write scopes.' }, { name: 'signal', description: 'cancellation before the task event is appended; omitted means no cancellation.' }],
+        parameters: [{ name: 'caller', description: 'exact live Team member creating the task.' }, { name: 'request', description: 'task text, blockers and resource declarations.' }, { name: 'signal', description: 'cancellation before the task event is appended; omitted means no cancellation.' }],
         returns: 'the revision-one task view.',
         throws: ['TEAM_TASK_PERSISTENCE_UNCONFIRMED when the task is visible but durability is unknown; read it before retrying.'],
       },
@@ -381,6 +381,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Return one task, including a deleted tombstone.',
         parameters: [{ name: 'caller', description: 'exact live Team member reading the task.' }, { name: 'id', description: 'Team-local task identity.' }],
         returns: 'the latest task value and derived readiness diagnostics.',
+      },
+      {
+        signature: 'async readAssignment(caller: Agent, id: TeamTaskId): Promise<TeamTaskView>',
+        description: 'Acknowledge the caller\'s dispatch before returning its first editable revision.',
+        parameters: [{ name: 'caller', description: 'live member reading the task.' }, { name: 'id', description: 'shared task id.' }],
+        returns: 'the latest task view.',
       },
       {
         signature: 'listTasks(caller: Agent): TeamTaskView[]',
@@ -394,6 +400,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'caller', description: 'exact live Team member authorizing the mutation.' }, { name: 'request', description: 'task identity, expected revision, action, and action fields.' }, { name: 'signal', description: 'cancellation before the task event is appended; omitted means no cancellation.' }],
         returns: 'the committed next task revision.',
         throws: ['TEAM_TASK_PERSISTENCE_UNCONFIRMED when the task is visible but durability is unknown; read it before retrying.'],
+      },
+      {
+        signature: 'listResources(caller: Agent): TeamResourceView[]',
+        description: 'Inspect declared resources and their holders.',
+        parameters: [{ name: 'caller', description: 'a live member.' }],
+        returns: 'the shared board\'s resources.',
+      },
+      {
+        signature: 'async schedule(caller: Agent, action: \'start\' | \'resume\' | \'pause\' | \'finish\' | \'status\', revision?: number): Promise<TeamSchedule>',
+        description: 'Inspect the scheduler or change admission as Lead.',
+        parameters: [{ name: 'caller', description: 'current Team member.' }, { name: 'action', description: 'operation on this root.' }, { name: 'revision', description: 'review revision for finish.' }],
+        returns: 'the current run and capacity.',
       },
     ],
   },
@@ -8437,7 +8455,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'CreateTeamTaskRequest',
-    declaration: 'export interface CreateTeamTaskRequest {\n    readonly subject: string;\n    readonly description: string;\n    readonly blockedBy?: readonly TeamTaskId[];\n    readonly writeScopes?: readonly string[];\n}',
+    declaration: 'export interface CreateTeamTaskRequest {\n    readonly parentTaskId?: TeamTaskId;\n    readonly subject: string;\n    readonly description: string;\n    readonly blockedBy?: readonly TeamTaskId[];\n    readonly reads?: readonly TeamResource[];\n    readonly writes?: readonly TeamResource[];\n    readonly writeScopes?: readonly string[];\n}',
   },
   {
     name: 'CreateWorktreePhase',
@@ -13276,6 +13294,30 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type TableValueOf<S extends DomainSpec, N extends keyof S[\'tables\']> = S[\'tables\'][N] extends DomainTableSpec<string, infer V> ? V : never;',
   },
   {
+    name: 'TeamConflict',
+    declaration: 'export interface TeamConflict {\n    resource: TeamResourceId;\n    taskId: TeamTaskId;\n    owner: string;\n    access: \'read\' | \'write\';\n}',
+  },
+  {
+    name: 'TeamResource',
+    declaration: 'export type TeamResource = {\n    [K in keyof TeamResourceKindMap]: {\n        kind: K;\n    } & TeamResourceKindMap[K];\n}[keyof TeamResourceKindMap];',
+  },
+  {
+    name: 'TeamResourceId',
+    declaration: 'export type TeamResourceId = Branded<\'TeamResourceId\'>;',
+  },
+  {
+    name: 'TeamResourceKindMap',
+    declaration: 'export interface TeamResourceKindMap {\n    path: {\n        path: string;\n        type: \'file\' | \'directory\';\n    };\n}',
+  },
+  {
+    name: 'TeamResourceView',
+    declaration: 'export interface TeamResourceView {\n    id: TeamResourceId;\n    resource: TeamResource;\n    readers: TeamTaskId[];\n    writers: TeamTaskId[];\n    waitingReaders: TeamTaskId[];\n    waitingWriters: TeamTaskId[];\n}',
+  },
+  {
+    name: 'TeamSchedule',
+    declaration: 'export interface TeamSchedule {\n    status: \'running\' | \'paused\' | \'blocked\' | \'review\' | \'finished\';\n    running: number;\n    limit: number;\n    revision: number;\n    reason?: string;\n}',
+  },
+  {
     name: 'TeamTaskAction',
     declaration: 'export type TeamTaskAction = \'claim\' | \'release\' | \'edit\' | \'set_dependencies\' | \'complete\' | \'reopen\' | \'reassign\' | \'delete\';',
   },
@@ -13285,11 +13327,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'TeamTaskStatus',
-    declaration: 'export type TeamTaskStatus = \'pending\' | \'in_progress\' | \'completed\' | \'deleted\';',
+    declaration: 'export type TeamTaskStatus = \'pending\' | \'dispatching\' | \'failed\' | \'in_progress\' | \'completed\' | \'deleted\';',
   },
   {
     name: 'TeamTaskView',
-    declaration: 'export interface TeamTaskView {\n    readonly id: TeamTaskId;\n    readonly revision: number;\n    readonly subject: string;\n    readonly description: string;\n    readonly status: TeamTaskStatus;\n    readonly blockedBy: TeamTaskId[];\n    readonly writeScopes: string[];\n    readonly ownerId?: SessionId;\n    readonly ownerName?: string;\n    readonly ready: boolean;\n    readonly writeScopeWarnings: string[];\n}',
+    declaration: 'export interface TeamTaskView extends TaskDetails {\n    readonly conflicts?: TeamConflict[];\n    readonly id: TeamTaskId;\n    readonly revision: number;\n    readonly subject: string;\n    readonly description: string;\n    readonly status: TeamTaskStatus;\n    readonly blockedBy: TeamTaskId[];\n    readonly writeScopes: string[];\n    readonly ownerId?: SessionId;\n    readonly ownerName?: string;\n    readonly ready: boolean;\n    readonly writeScopeWarnings: string[];\n}',
   },
   {
     name: 'TerminalBackend',
@@ -13869,7 +13911,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'UpdateTeamTaskRequest',
-    declaration: 'export interface UpdateTeamTaskRequest {\n    readonly taskId: TeamTaskId;\n    readonly expectedRevision: number;\n    readonly action: TeamTaskAction;\n    readonly subject?: string;\n    readonly description?: string;\n    readonly blockedBy?: readonly TeamTaskId[];\n    readonly writeScopes?: readonly string[];\n    readonly owner?: SessionId;\n}',
+    declaration: 'export interface UpdateTeamTaskRequest {\n    readonly taskId: TeamTaskId;\n    readonly expectedRevision: number;\n    readonly action: TeamTaskAction;\n    readonly subject?: string;\n    readonly description?: string;\n    readonly blockedBy?: readonly TeamTaskId[];\n    readonly reads?: readonly TeamResource[];\n    readonly writes?: readonly TeamResource[];\n    readonly writeScopes?: readonly string[];\n    readonly owner?: SessionId;\n}',
   },
   {
     name: 'UpstreamSkillSelection',

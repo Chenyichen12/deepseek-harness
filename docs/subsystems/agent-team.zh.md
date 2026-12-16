@@ -53,11 +53,11 @@ interface TeamMessageSource {
 
 ## 共享任务 DAG
 
-每条 task event 都存储完整快照。`revision` 是 compare-and-set 值，每次变更递增 1。`blockedBy` edge 必须指向未删除任务，并维持无环图。`writeScopes` 是规范化的提示性路径前缀，不是锁。
+每条 task event 都存储完整快照。`revision` 是 compare-and-set 值，每次变更递增 1。`blockedBy` edge 必须指向未删除任务，并维持无环图。历史 `writeScopes` 表示目录写入，新任务保存规范化的 `reads` 和 `writes`。
 
 ```ts type-equiv
 /** Whole durable task snapshot; every mutation increments {@link revision}. */
-interface TeamTaskSnapshot {
+interface TeamTaskSnapshot extends TaskDetails {
   readonly id: TeamTaskId
   readonly revision: number
   readonly subject: string
@@ -71,7 +71,7 @@ interface TeamTaskSnapshot {
 }
 ```
 
-`pending` 表示未开始或已释放，`in_progress` 携带负责人，`completed` 满足依赖，`deleted` 是保留的墓碑记录。视图提供 `ownerId`、就绪性和写入范围重叠提示，不改变持久快照。
+派发中（`dispatching`）及执行中（`in_progress`）的任务占用资源。`failed` 任务等待负责人处理。任务视图携带创建者、来源和冲突信息。
 
 <a id="web-projection"></a>
 
@@ -83,7 +83,8 @@ interface TeamTaskSnapshot {
 
 ```ts type-equiv
 /** Runtime-enriched task view returned to tools and hosts. */
-interface TeamTaskView {
+interface TeamTaskView extends TaskDetails {
+  readonly conflicts?: TeamConflict[]
   readonly id: TeamTaskId
   readonly revision: number
   readonly subject: string
@@ -108,6 +109,8 @@ interface TeamTaskView {
 interface TeamProjection {
   readonly enabled: boolean
   readonly tasks: TeamTaskView[]
+  readonly resources?: TeamResourceView[]
+  readonly schedule?: TeamSchedule
   readonly failure?: string
 }
 ```
@@ -155,7 +158,7 @@ isEnabled(caller: Agent): boolean
 /**
  * Create one unowned pending task in the Team Lead log.
  * @param caller - exact live Team member creating the task.
- * @param request - task text, blockers, and advisory write scopes.
+ * @param request - task text, blockers and resource declarations.
  * @param signal - cancellation before the task event is appended; omitted means no cancellation.
  * @returns the revision-one task view.
  * @throws TEAM_TASK_PERSISTENCE_UNCONFIRMED when the task is visible but durability is unknown; read it before retrying.
@@ -169,6 +172,13 @@ async createTask(caller: Agent, request: CreateTeamTaskRequest, signal?: AbortSi
  * @returns the latest task value and derived readiness diagnostics.
  */
 getTask(caller: Agent, id: TeamTaskId): TeamTaskView
+
+/** Acknowledge the caller's dispatch before returning its first editable revision.
+ * @param caller - live member reading the task.
+ * @param id - shared task id.
+ * @returns the latest task view.
+ */
+async readAssignment(caller: Agent, id: TeamTaskId): Promise<TeamTaskView>
 
 /**
  * List current non-deleted tasks in numeric creation order.
@@ -186,6 +196,20 @@ listTasks(caller: Agent): TeamTaskView[]
  * @throws TEAM_TASK_PERSISTENCE_UNCONFIRMED when the task is visible but durability is unknown; read it before retrying.
  */
 async updateTask(caller: Agent, request: UpdateTeamTaskRequest, signal?: AbortSignal): Promise<TeamTaskView>
+
+/** Inspect declared resources and their holders.
+ * @param caller - a live member.
+ * @returns the shared board's resources.
+ */
+listResources(caller: Agent): TeamResourceView[]
+
+/** Inspect the scheduler or change admission as Lead.
+ * @param caller - current Team member.
+ * @param action - operation on this root.
+ * @param revision - review revision for finish.
+ * @returns the current run and capacity.
+ */
+async schedule(caller: Agent, action: 'start' | 'resume' | 'pause' | 'finish' | 'status', revision?: number): Promise<TeamSchedule>
 ```
 
 Types: [Agent](core.zh.md)

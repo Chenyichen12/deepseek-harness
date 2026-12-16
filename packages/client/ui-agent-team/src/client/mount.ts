@@ -12,7 +12,7 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { TeamDisableConfirmation, type TeamDisableConfirmationInjected, type TeamDisableRequest } from './TeamDisableConfirmation.tsx'
 import { TeamModePane, TeamModeToggle, type TeamModePaneInjected } from './TeamModeToggle.tsx'
-import { teamActivities, TeamTaskContent } from './TeamBoard.tsx'
+import { teamActivities, resourceActivities, TeamTaskContent } from './TeamBoard.tsx'
 import { TeamCommandRow } from './TeamCommandRow.tsx'
 import { en, ja, es, fr, de, ru, pt, NS, zh, type TeamKey } from './locales.ts'
 
@@ -69,41 +69,46 @@ export function registerAgentTeamUi(ctx: ClientContext): void {
       }, TeamModePane))
     })
   })
-  ctx.inject(['sessions', 'sessionPanelActivities'], (scope) => {
-    scope.effect(() => scope.sessionPanelActivities.register({
-      id: 'shared-tasks',
-      // After subagents (200) and sidechat (220), before background jobs (300).
-      order: 250,
-      showOnIsland: false,
-      title: () => t('tasks'),
-      observe: (sessionId) => {
-        let cachedTeam: ReturnType<typeof scope.sessions.list.getSnapshot>['projectionsBySession'][SessionId]['values']['agentTeam']
-        let cachedRevision = -1
-        let cached: readonly SessionPanelActivityItem[] = []
-        return {
-          getSnapshot: () => {
-            const team = scope.sessions.list.getSnapshot().projectionsBySession[sessionId]?.values.agentTeam
-            const revision = ctx.locale.getSnapshot().revision
-            if (team !== cachedTeam || revision !== cachedRevision) {
-              cachedTeam = team
-              cachedRevision = revision
-              cached = teamActivities(team, t)
-            }
-            return cached
-          },
-          subscribe: (listener) => {
-            const offs = [scope.sessions.list.subscribe(listener), ctx.locale.subscribe(listener)]
-            return () => {
-              for (const off of offs) off()
-            }
-          },
-        }
-      },
-    }), 'client-ui-agent-team: activity')
-  })
-  ctx.slots.inject('conversation.session.panel.activity.item.content', () => ctx.slots.register({
-    name: 'conversation.session.panel.activity.item.content',
-    key: 'shared-tasks',
-    locale: NS,
-  }, TeamTaskContent))
+  for (const [id, order, title, project] of [
+    ['shared-tasks', 250, 'tasks', teamActivities],
+    ['team-resources', 260, 'resources', resourceActivities],
+  ] as const) {
+    ctx.inject(['sessions', 'sessionPanelActivities'], (scope) => {
+      scope.effect(() => scope.sessionPanelActivities.register({
+        id,
+        // After subagents (200) and sidechat (220), before background jobs (300).
+        order,
+        showOnIsland: false,
+        title: () => t(title),
+        observe: (sessionId) => {
+          let cachedTeam: ReturnType<typeof scope.sessions.list.getSnapshot>['projectionsBySession'][SessionId]['values']['agentTeam']
+          let cachedRevision = -1
+          let cached: readonly SessionPanelActivityItem[] = []
+          return {
+            getSnapshot: () => {
+              const team = scope.sessions.list.getSnapshot().projectionsBySession[sessionId]?.values.agentTeam
+              const revision = ctx.locale.getSnapshot().revision
+              if (team !== cachedTeam || revision !== cachedRevision) {
+                cachedTeam = team
+                cachedRevision = revision
+                cached = project(team, t)
+              }
+              return cached
+            },
+            subscribe: (listener) => {
+              const offs = [scope.sessions.list.subscribe(listener), ctx.locale.subscribe(listener)]
+              return () => {
+                for (const off of offs) off()
+              }
+            },
+          }
+        },
+      }), 'client-ui-agent-team: activity')
+    })
+    ctx.slots.inject('conversation.session.panel.activity.item.content', () => ctx.slots.register({
+      name: 'conversation.session.panel.activity.item.content',
+      key: id,
+      locale: NS,
+    }, TeamTaskContent))
+  }
 }

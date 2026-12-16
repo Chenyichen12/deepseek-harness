@@ -41,7 +41,11 @@ function runtimeContextText(request: GenerateOptions) {
 }
 
 const SIGNAL = new AbortController().signal
+const controls = ['team_schedule_finish', 'team_schedule_pause', 'team_schedule_resume', 'team_schedule_start']
 const TEAM_TOOLS = [
+  'team_resource_get',
+  'team_resource_list',
+  'team_schedule_status',
   'team_task_create',
   'team_task_get',
   'team_task_list',
@@ -263,8 +267,11 @@ describe('dsh-tool-team', () => {
     }
     const leadPrompt = renderPrompt(leadAssembly)
     expect(leadPrompt).toContain('Agent Teams is available in this session')
-    expect(leadPrompt).toContain('Task readiness never starts an owner')
-    expect(leadPrompt).toContain('Task changes do not end wait_agent calls')
+    expect(leadPrompt).toContain('team_schedule_start')
+    expect(leadPrompt).toContain('keep splitting and publishing ready tasks')
+    expect(leadPrompt).toContain('You should do your work and learn more about this task, If your assignment is large, consider splitting it')
+    expect(leadPrompt).toContain('even at the delegation depth limit')
+    expect(leadPrompt).toContain('Team notices wake wait_agent')
     expect(renderContextSnapshot(leadAssembly)).toContain(leadIdentity(lead))
     expect((await ctx.systemPrompt.assemble()).contexts.some(context => context.name === 'team:identity')).toBe(false)
     expect(leadAssembly.tools.map(schema => schema.name)).not.toContain('spawn_teammate')
@@ -302,7 +309,7 @@ describe('dsh-tool-team', () => {
     const childId = childActivation.childId
     await waitNoAgent(ctx, childId)
     const childRequest = serializeRequest(adapter.requests[1]!)
-    expect(childRequest.tools).toEqual(parentRequest.tools)
+    expect(childRequest.tools).toEqual(parentRequest.tools?.filter(tool => !controls.includes(tool.name)))
     expect(childRequest.system).toEqual(parentRequest.system)
     if (provider === 'fork') {
       expect(childRequest.messages.slice(0, parentRequest.messages.length)).toEqual(parentRequest.messages)
@@ -380,7 +387,7 @@ describe('dsh-tool-team', () => {
       const original = serializeRequest(adapter.requests.find(request => request.sessionId === teammateId)!)
       const forkRequest = adapter.requests.find(request => request.sessionId === handle.agent.id)!
       const fork = serializeRequest(forkRequest)
-      expect(fork.tools).toEqual(original.tools)
+      expect(fork.tools?.filter(tool => !controls.includes(tool.name))).toEqual(original.tools)
       expect(fork.messages.slice(0, original.messages.length)).toEqual(original.messages)
       expect(forkRequest.messages.slice(0, inheritedHistory.length)).toEqual(inheritedHistory)
       expect(runtimeContextText(forkRequest)).toContain(leadIdentity(handle.agent))
@@ -451,11 +458,11 @@ describe('dsh-tool-team', () => {
     const childId = childActivation.childId
     const child = await waitRunning(ctx, childId)
 
-    const created = await execute(ctx, lead, 'team_task_create', {
+    const created = await execute(ctx, lead, 'team_task_create', { reads: [],
       subject: 'tool task',
       description: 'created through tool',
       blocked_by: [],
-      write_scopes: ['src/team'],
+      writes: [{ kind: 'path', type: 'directory', path: 'src/team' }],
     })
     // Every Team result reaches the model as compact JSON: indentation would
     // spend tokens on every task and wait result without adding meaning.
@@ -531,7 +538,7 @@ describe('dsh-tool-team', () => {
     expect(editedTask).toMatchObject({ subject: 'Edited', writeScopes: ['src/team'] })
 
     const cleared = await execute(ctx, lead, 'team_task_update', {
-      task_id: task.id, expected_revision: editedTask.revision, action: 'edit', write_scopes: [],
+      task_id: task.id, expected_revision: editedTask.revision, action: 'edit', writes: [],
     })
     expect(cleared.isError, text(cleared)).toBe(false)
     expect(JSON.parse(text(cleared))).toHaveProperty('writeScopes', [])
@@ -543,10 +550,10 @@ describe('dsh-tool-team', () => {
     const childId = childActivation.childId
     await waitRunning(ctx, childId)
 
-    const firstResult = await execute(ctx, lead, 'team_task_create', {
+    const firstResult = await execute(ctx, lead, 'team_task_create', { reads: [], writes: [],
       subject: 'first', description: 'first task',
     })
-    const secondResult = await execute(ctx, lead, 'team_task_create', {
+    const secondResult = await execute(ctx, lead, 'team_task_create', { reads: [], writes: [],
       subject: 'second', description: 'second task',
     })
     const first = JSON.parse(text(firstResult)) as { id: string; revision: number }
@@ -577,7 +584,7 @@ describe('dsh-tool-team', () => {
       action: 'edit',
       subject: 'edited',
       description: 'edited description',
-      write_scopes: ['src/team'],
+      writes: [{ kind: 'path', type: 'directory', path: 'src/team' }],
     })
     const edit = JSON.parse(text(edited)) as { revision: number }
     const dependencies = await execute(ctx, lead, 'team_task_update', {
@@ -600,7 +607,7 @@ describe('dsh-tool-team', () => {
     const { result: wait } = await startWait(ctx, child)
     let returned = false
     void wait.then(() => { returned = true })
-    const created = await execute(ctx, lead, 'team_task_create', { subject: 'queued work', description: 'await explicit assignment' })
+    const created = await execute(ctx, lead, 'team_task_create', { reads: [], writes: [], subject: 'queued work', description: 'await explicit assignment' })
     expect(created.isError).toBe(false)
     expect(returned).toBe(false)
     expect(child.inbox.nextStep).toHaveLength(0)
@@ -744,7 +751,7 @@ describe('dsh-tool-team', () => {
         setup: (_ctx, agent) => { bindSubagentActivation(ctx, agent, lead) },
       })
       expect(teamTools(await assembly(ctx, child.agent))).toEqual(TEAM_TOOLS)
-      const created = await execute(ctx, child.agent, 'team_task_create', {
+      const created = await execute(ctx, child.agent, 'team_task_create', { reads: [], writes: [],
         subject: 'installed once', description: 'created during the publication overlap',
       })
       expect(created.isError).toBe(false)
@@ -770,7 +777,7 @@ describe('dsh-tool-team', () => {
     const second = await startWait(ctx, lead)
     const descendant = await startWait(ctx, child.agent)
     const separate = await startWait(ctx, unrelated.agent)
-    const committed = await execute(ctx, lead, 'team_task_create', { subject: 'committed', description: 'persist shared work' })
+    const committed = await execute(ctx, lead, 'team_task_create', { reads: [], writes: [], subject: 'committed', description: 'persist shared work' })
     expect(committed.isError).toBe(false)
     expect(vi.getTimerCount()).toBe(4)
     for (const agent of [lead, child.agent, unrelated.agent]) {
@@ -821,7 +828,7 @@ describe('dsh-tool-team', () => {
     const waiting = await startWait(ctx, lead)
     let returned = false
     void waiting.result.then(() => { returned = true })
-    const creating = execute(ctx, lead, 'team_task_create', { subject: 'committed', description: 'wait for flush' })
+    const creating = execute(ctx, lead, 'team_task_create', { reads: [], writes: [], subject: 'committed', description: 'wait for flush' })
     try {
       await entered.promise
       await vi.advanceTimersByTimeAsync(9_999)
@@ -834,7 +841,7 @@ describe('dsh-tool-team', () => {
     expect(await waiting.result).toMatchObject({ isError: false, value: { timedOut: true } })
     const afterCommit = await startWait(ctx, lead)
     vi.spyOn(ctx.sessions, 'flush').mockRejectedValueOnce(new Error('storage unavailable'))
-    const failed = await execute(ctx, lead, 'team_task_create', { subject: 'failed', description: 'flush fails' })
+    const failed = await execute(ctx, lead, 'team_task_create', { reads: [], writes: [], subject: 'failed', description: 'flush fails' })
     expect(failed.isError).toBe(true)
     expect(text(failed)).toContain('task "task-2" revision 1 is visible, but persistence was not confirmed')
     expect(text(failed)).toContain('read the task before retrying')
@@ -921,7 +928,7 @@ describe('dsh-tool-team', () => {
       const tools = request.tools ?? []
       expect(tools.filter(tool => TEAM_TOOLS.includes(tool.name)).map(tool => tool.name).sort())
         .toEqual(enabled ? TEAM_TOOLS : [])
-      expect(tools.filter(tool => !TEAM_TOOLS.includes(tool.name))).toEqual(ordinaryTools)
+      expect(tools.filter(tool => ![...TEAM_TOOLS, ...controls].includes(tool.name))).toEqual(ordinaryTools)
       const system = request.messages.findLast(message => message.source?.kind === 'system-prompt'
         && message.source.sections?.some(section => section.name === 'team:policy'))
       const source = system?.source
@@ -931,7 +938,7 @@ describe('dsh-tool-team', () => {
       else expect(section?.state).toBe('active')
       const prompt = system?.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n') ?? ''
       expect(prompt.includes('Agent Teams is available')).toBe(enabled)
-      expect(prompt.includes('record expected write scopes on shared tasks')).toBe(enabled)
+      expect(prompt.includes('Declare reads and writes')).toBe(enabled)
       if (index === 2) {
         if (ending === 'unloaded') expect(prompt).toBe('The shared task board is no longer available. Its instructions no longer apply.')
         else {
@@ -966,7 +973,7 @@ describe('dsh-tool-team', () => {
       await release.promise
       return await flush(session)
     })
-    const creating = execute(ctx, lead, 'team_task_create', { subject: 'started', description: 'finishes after off' })
+    const creating = execute(ctx, lead, 'team_task_create', { reads: [], writes: [], subject: 'started', description: 'finishes after off' })
     await entered.promise
     const disabling = ctx.agentTeams.setEnabled(lead, false)
     try {
@@ -1109,7 +1116,10 @@ describe('dsh-tool-team', () => {
     const { ctx } = await setup([])
     // An Agent-less direct batch resolves the unscoped view, which lists every Team tool.
     const validArguments: Record<string, object> = {
-      team_task_create: { subject: 'Plan', description: 'Plan the work' },
+      team_resource_get: { id: 'path:src' },
+      team_resource_list: {},
+      team_schedule_status: {},
+      team_task_create: { reads: [], writes: [], subject: 'Plan', description: 'Plan the work' },
       team_task_get: { task_id: 'task-1' },
       team_task_list: {},
       team_task_update: { task_id: 'task-1', expected_revision: 1, action: 'claim' },
@@ -1126,4 +1136,49 @@ describe('dsh-tool-team', () => {
     expect(toolTeam.name).toBe('tool-agent-team')
     expect(toolTeam.inject).toEqual(['agentTeams', 'subagents', 'tools', 'systemPrompt', 'agents'])
   })
+})
+
+
+describe('Lead-driven automatic work', () => {
+  it.each([100, 256])('continues until workers complete all %i tasks', async (size) => {
+    const script = Array.from({ length: size * 5 }, () => (request: GenerateOptions) => {
+      if (request.sessionId === lead.id) return textResponse('Reviewing worker results')
+      const task = ctx.agentTeams.listTasks(lead).find(item => item.ownerId === request.sessionId &&
+        (item.status === 'dispatching' || item.status === 'in_progress'))
+      if (task && request.messages.at(-1)?.role !== 'tool') {
+        return toolCallResponse('get-' + task.id, 'team_task_get', { task_id: task.id })
+      }
+      if (!task) return textResponse('Work finished')
+      return toolCallResponse('complete-' + task.id, 'team_task_update', {
+        task_id: task.id, action: 'complete', expected_revision: task.revision,
+      })
+    })
+    const { ctx, lead } = await setup(script)
+    const board = ctx.agentTeams
+    let peak = 0
+    const off = ctx.on('subagent/start', () => {
+      peak = Math.max(peak, ctx.subagents.capacityOf(lead).running)
+    }, { global: true })
+    try {
+      for (let index = 0; index < size; index++) {
+        await board.createTask(lead, {
+          subject: 'Work ' + index, description: 'Complete independent work',
+          reads: [{ kind: 'path', type: 'file', path: 'shared' }],
+          writes: [{ kind: 'path', type: 'file', path: 'output-' + (index % 16) }],
+        })
+      }
+      expect((await execute(ctx, lead, 'team_schedule_start', {})).isError).toBe(false)
+      await vi.waitFor(async () => {
+        const status = await board.schedule(lead, 'status')
+        expect(status.status, status.reason).toBe('review')
+      }, { timeout: 30_000 })
+      expect(peak).toBeGreaterThan(1)
+      expect(peak).toBeLessThanOrEqual(ctx.subagents.maxActiveSubagents)
+      expect(board.listTasks(lead).every(task => task.status === 'completed')).toBe(true)
+      const status = await board.schedule(lead, 'status')
+      expect((await board.schedule(lead, 'finish', status.revision)).status).toBe('finished')
+    } finally {
+      off()
+    }
+  }, 45_000)
 })

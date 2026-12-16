@@ -52,7 +52,7 @@
 | `@deepseek-ai/dsh-tool-subagent` | `list_subagent_models`、`subagent` | `ctx.tools`、`ctx.subagents`、`ctx.systemPrompt`、`ctx.sessionProjections`、`用于模型发现和所选路由校验的 ctx.llm` | `tool/call`、`tool/result`、`child session events through the chosen provider` | `subagent`、`subagent_fork` | 加载时的 `toolName` 选择委派名称（默认为 `subagent`）；`modelSelection` 增加可选路由字段。`modelDiscovery` 默认关闭，每个作用域由一个实例注册共享发现工具。Web 与 Desktop preset 启用 spawn 发现和路由字段，并为 `subagent_fork` 保持路由字段关闭。Host 设置服务为每个新顶层 Session 记录授权；子 Session 继承该授权。没有已记录策略时，发现和显式选择只允许当前父级路由。每次委派都会立即返回子代理的名称；本地子代理接受后续消息，外部后端自动汇报单次执行结果。 |
 | `@deepseek-ai/dsh-tool-subagent-control` | `interrupt_agent`、`list_agents`、`send_message`、`wait_agent` | `ctx.tools`、`ctx.subagents`、`ctx.agents` | `tool/call`、`tool/result`、`child session events through ctx.subagents` | - | 共享控制工具发现并联系 subagent 树中的 Agent，中断有权控制的后代，并等待调用者收件箱中的输入。绑定提供方的 `tool-subagent` 实例提供委派工具。 |
 | `@deepseek-ai/dsh-tool-jobs` | `job_kill`、`job_list`、`job_output` | `ctx.tools`、`ctx.jobs`、`ctx.systemPrompt` | `tool/call`、`tool/result`、`user/message via agent.inject() for background completion notices` | - | 与任务种类无关的后台任务控制器：后台 bash 命令与 PTY 发送 都通过相同的 3 个工具读取、列出和终止。加载该插件会挂接控制器，从而启用生产方的 `ctx.jobs.start()`。 |
-| `@deepseek-ai/dsh-tool-agent-team` | `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update` | `ctx.tools`, `ctx.systemPrompt`, `ctx.agentTeams`, `ctx.subagents`, `an exact live Team member Agent` | `tool/call`, `team/task`, `tool/result` | - | 四个任务板工具共享 subagent 树的根 Session。在根 Session 开启 Team 模式，会在标准 subagent 委派和控制工具之外增加任务板指导。标准 subagent 控制工具提供必需身份，不受 Team 模式影响；其结果汇报要求仅在 Team 模式关闭时出现。 |
+| `@deepseek-ai/dsh-tool-agent-team` | `team_resource_get`, `team_resource_list`, `team_schedule_finish`, `team_schedule_pause`, `team_schedule_resume`, `team_schedule_start`, `team_schedule_status`, `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update` | `ctx.tools`, `ctx.systemPrompt`, `ctx.agentTeams`, `ctx.subagents`, `an exact live Team member Agent` | `tool/call`, `team/task`, `team/schedule`, `team/resource-wait`, `tool/result` | - | 任务、资源和调度工具共享 subagent 树的根 Session。在根 Session 开启 Team 模式，会在标准 subagent 委派和控制工具之外增加任务板指导。标准 subagent 控制工具提供必需身份，不受 Team 模式影响；其结果汇报要求仅在 Team 模式关闭时出现。 |
 | `@deepseek-ai/dsh-tool-todo` | `todo_write` | `ctx.tools`、`owning Agent session` | `tool/call`、`todo/write`、`tool/result` | - | todo_write 是会话所有的状态；UI 将最新的 todo/write 事件渲染为检查清单。`allowParallelInProgress` 是没有默认值的必填项，因此本目录明确选择 `true`，对应描述允许同时存在多个 `in_progress` 项。选择 `false` 的部署会获得同一工具，但描述会要求只能有 1 个活动任务。 |
 | `@deepseek-ai/dsh-experimental-tool-worktree` | `enter_worktree`, `exit_worktree` | `ctx.tools`, `ctx.worktrees`, `a calling Agent` | `tool/call`, `Git branch and checkout`, `workspace-root/change`, `tool/result` | - | 在 Web 和 Desktop 上通过变更请求与工作树组合包启用；其他 profile 可以选择独立组合包。`enter_worktree` 把 Session 移入名称在它所在检出的池中选中的工作树，没有同名工作树时在现有写权限下从固定的本地提交创建新分支与检出目录。`exit_worktree` 把 Session 送回它来自的检出目录；分支与检出目录保留。 |
 | `@deepseek-ai/dsh-tool-workflow` | `workflow` | `ctx.tools`、`ctx.workflowEngine`、`ctx.systemPrompt`、`a calling Agent (exec.agent parents the script children)` | `tool/call`、`tool/result` | - | - |
@@ -2740,6 +2740,136 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
 
 ## `@deepseek-ai/dsh-tool-agent-team`
 
+### `team_resource_get`
+
+按共享看板中的资源 ID 查看占用情况。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ]
+}
+```
+
+来源：[`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-agent-team/src/index.ts)
+
+### `team_resource_list`
+
+列出共享资源、当前占用者和等待中的任务。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "cursor": {
+      "type": "integer"
+    },
+    "limit": {
+      "type": "integer"
+    }
+  }
+}
+```
+
+来源：[`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-agent-team/src/index.ts)
+
+### `team_schedule_finish`
+
+仅 Lead 可结束自动调度。结束调度时需提供已验收的版本号。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "revision": {
+      "type": "integer",
+      "description": "Reviewed schedule revision for finish."
+    }
+  }
+}
+```
+
+来源：[`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-agent-team/src/index.ts)
+
+### `team_schedule_pause`
+
+仅 Lead 可暂停自动调度。结束调度时需提供已验收的版本号。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "revision": {
+      "type": "integer",
+      "description": "Reviewed schedule revision for finish."
+    }
+  }
+}
+```
+
+来源：[`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-agent-team/src/index.ts)
+
+### `team_schedule_resume`
+
+仅 Lead 可恢复自动调度。结束调度时需提供已验收的版本号。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "revision": {
+      "type": "integer",
+      "description": "Reviewed schedule revision for finish."
+    }
+  }
+}
+```
+
+来源：[`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-agent-team/src/index.ts)
+
+### `team_schedule_start`
+
+仅 Lead 可启动自动调度。结束调度时需提供已验收的版本号。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "revision": {
+      "type": "integer",
+      "description": "Reviewed schedule revision for finish."
+    }
+  }
+}
+```
+
+来源：[`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-agent-team/src/index.ts)
+
+### `team_schedule_status`
+
+查看自动调度状态和子智能体树的可用容量。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "revision": {
+      "type": "integer",
+      "description": "Reviewed schedule revision for finish."
+    }
+  }
+}
+```
+
+来源：[`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-agent-team/src/index.ts)
+
 ### `team_task_create`
 
 在共享 Team 任务板上创建一个无 owner 的 pending task。
@@ -2763,17 +2893,76 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
         "type": "string"
       }
     },
-    "write_scopes": {
+    "reads": {
       "type": "array",
-      "description": "Advisory file or directory prefixes relative to the workspace root; no absolute paths or \"..\" segments. Omit or pass [] if no workspace files will be modified.",
       "items": {
-        "type": "string"
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "path"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "file",
+              "directory"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "type",
+          "path"
+        ]
       }
+    },
+    "writes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "path"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "file",
+              "directory"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "type",
+          "path"
+        ]
+      }
+    },
+    "parent_task_id": {
+      "type": "string",
+      "description": "Optional source task. Does not imply execution order."
     }
   },
   "required": [
     "subject",
-    "description"
+    "description",
+    "reads",
+    "writes"
   ]
 }
 ```
@@ -2814,6 +3003,8 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
       "description": "Optional exact status filter.",
       "enum": [
         "pending",
+        "dispatching",
+        "failed",
         "in_progress",
         "completed"
       ]
@@ -2889,11 +3080,64 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
         "type": "string"
       }
     },
-    "write_scopes": {
+    "reads": {
       "type": "array",
-      "description": "Replacement workspace-relative write scopes for edit. Omit to keep current scopes; [] clears them.",
       "items": {
-        "type": "string"
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "path"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "file",
+              "directory"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "type",
+          "path"
+        ]
+      }
+    },
+    "writes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "path"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "file",
+              "directory"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "type",
+          "path"
+        ]
       }
     },
     "owner": {
@@ -2911,7 +3155,7 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
 
 来源：[`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-agent-team/src/index.ts)
 
-四个任务板工具共享 subagent 树的根 Session。在根 Session 开启 Team 模式，会在标准子代理委派和控制工具之外增加任务板指导。标准子代理控制工具提供必需身份，不受 Team 模式影响；其结果汇报要求仅在 Team 模式关闭时出现。
+任务、资源和调度工具共享 subagent 树的根 Session。在根 Session 开启 Team 模式，会在标准子代理委派和控制工具之外增加任务板指导。标准子代理控制工具提供必需身份，不受 Team 模式影响；其结果汇报要求仅在 Team 模式关闭时出现。
 
 <a id="deepseek-aidsh-tool-todo"></a>
 

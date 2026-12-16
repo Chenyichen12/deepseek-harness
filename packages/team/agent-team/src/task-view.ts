@@ -1,5 +1,6 @@
 /** Pure task-view derivation shared by the task board and the client projection. */
 
+import { access, conflicts, holds } from './resources.ts'
 import type { TeamState } from './projection.ts'
 import type { TeamTaskSnapshot, TeamTaskView } from './types.ts'
 
@@ -34,6 +35,8 @@ export function taskReady(state: TeamState, task: TeamTaskSnapshot): boolean {
  * @returns a detached task view.
  */
 export function projectTaskView(state: TeamState, task: TeamTaskSnapshot): TeamTaskView {
+  const request = state.waits?.find(w => w.taskId === task.id)
+  const blocked = task.status === 'pending' || holds(task) ? conflicts(request ? { ...task, ...request } : task, state.tasks.filter(holds)) : []
   const warnings = new Set<string>()
   if (task.status === 'pending' || task.status === 'in_progress') {
     for (const other of state.tasks) {
@@ -44,6 +47,11 @@ export function projectTaskView(state: TeamState, task: TeamTaskSnapshot): TeamT
     }
   }
   return {
+    ...(task.createdBy && { createdBy: task.createdBy }),
+    ...(task.creatorName && { creatorName: task.creatorName }),
+    ...(task.parentTaskId && { parentTaskId: task.parentTaskId }),
+    ...(task.reads || task.writes || task.writeScopes.length ? access(task) : {}),
+    ...(blocked.length && { conflicts: blocked }),
     id: task.id,
     revision: task.revision,
     subject: task.subject,
@@ -53,7 +61,7 @@ export function projectTaskView(state: TeamState, task: TeamTaskSnapshot): TeamT
     writeScopes: [...task.writeScopes],
     ...task.ownerId === undefined ? {} : { ownerId: task.ownerId },
     ...task.ownerName === undefined ? {} : { ownerName: task.ownerName },
-    ready: task.status === 'pending' && taskReady(state, task),
+    ready: task.status === 'pending' && !blocked.length && taskReady(state, task),
     writeScopeWarnings: [...warnings],
   }
 }

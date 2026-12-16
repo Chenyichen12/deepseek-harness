@@ -189,6 +189,12 @@ export interface Config {
   readonly defaultEnabled?: boolean
   /** Maximum non-deleted tasks retained by one Team. */
   readonly maxTasks?: number
+  /** Continuable provider used for automatic Team dispatch. */
+  readonly schedulerProvider?: string
+  /** Maximum number of dispatch rounds a ready writer can be bypassed. */
+  readonly maxWriterBypasses?: number
+  /** Minimum distinct writers for a resource hotspot. Defaults to 5, minimum 2. */
+  readonly writeHotspotThreshold?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-agent-team -->
@@ -4986,7 +4992,7 @@ export type JournalMode = 'wal' | 'delete' | 'truncate' | 'persist'
 ```ts config-catalog
 /** Host configuration for continuable subagent capacity. */
 export interface Config {
-  /** Maximum live children sharing uninterrupted continuable parent links; defaults to 8. */
+  /** Maximum live children sharing uninterrupted continuable parent links; defaults to 50. */
   maxActiveSubagents: Volatile<number>
   /** Default delegation depth for tools without an explicit limit; defaults to 1. */
   maxDepth: Volatile<number>

@@ -27,11 +27,29 @@ const REMOVED_CONFIG_KEYS = ['interrupt', 'freshProvider', 'forkProvider'] as co
 /** Model-facing collaboration guidance shared by Lead and teammates. */
 const TEAM_POLICY = `Agent Teams is available in this session.
 
-The Team Lead and all teammates share the same working directory and filesystem. Edits are immediately visible to every member. Split write work into disjoint scopes, record expected write scopes on shared tasks, and use task dependencies when work must be ordered. Write-scope overlap is advisory, not a lock.
+Every member may create tasks, including while work is running. Check the board for duplicates. Declare reads and writes as workspace-relative files or directories, using [] for none. Keep writes narrow. Use blocked_by only for actual prerequisites. A parent_task_id records where the work came from and does not block execution. Reads can run together. Overlapping writes exclude other access. Before accessing new resources, edit your declarations and wait for success. On conflict use send_message to coordinate with holders. Stop safely and release before waiting in a cycle, then inform the Lead.
 
-Use the names returned by subagent, subagent_fork, or list_agents as owner when assigning or filtering shared tasks. The root can reassign tasks to itself or any continuable descendant; other agents claim ready tasks themselves. Shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. The root agent must wait for required teammates before giving the final answer.
+Lead: define the overall goal and acceptance criteria. Split substantial work into independently verifiable tasks by component, file, test, or investigation. Publish independent tasks together with team_task_create, then call team_schedule_start once with goal. Manage tasks and resources throughout the run. Check team_schedule_status for capacity, blockers and hotspots. Let ordinary writer queues drain. Only consider splitting resources listed in hotspots at the configured writeHotspotThreshold. For those, coordinate narrower scopes with holders or assign a single integrator. When slots are free and useful work remains, keep splitting and publishing ready tasks. Delegate independent reviews and tests early. Avoid broad directory writes, artificial dependencies, duplicate assignments, and busywork. The scheduler dispatches new tasks automatically. Review failures and resolve blockers. Team notices wake wait_agent when capacity or contention needs attention. Recheck the board after worker notices or a timeout. At review, verify results and call team_schedule_finish with its revision. A new task invalidates review.
 
-Task changes do not end wait_agent calls, add inbox messages, or start idle agents. Use send_message when another agent needs to act on a task.`
+Workers: read your assignment with team_task_get. You should do your work and learn more about this task, If your assignment is large, consider splitting it into independently verifiable tasks and publishing them with team_task_create, with parent_task_id set to your task id. You can do this even at the delegation depth limit. Coordinate scope transfers before another worker writes. Release unused resources promptly and keep working on your own part. Do not wait for child work while holding resources it needs. Publish a dependent integration task if necessary. Report results and complete your assignment with its latest revision. Use list_agents and send_message for coordination.`
+
+const RESOURCE = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    kind: { type: 'string', required: true, enum: ['path'] },
+    type: { type: 'string', required: true, enum: ['file', 'directory'] },
+    path: { type: 'string', required: true },
+  },
+} as const
+const DECLARATIONS = { type: 'array', items: RESOURCE } as const
+const IDS = { type: 'array', required: true, items: { type: 'string' } } as const
+const RESOURCE_VIEW = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true }, resource: { ...RESOURCE, required: true },
+    readers: IDS, writers: IDS, waitingReaders: IDS, waitingWriters: IDS,
+  },
+} as const
 
 /** One shared task, matching the public `TeamTaskView`. */
 const TASK_VIEW_SCHEMA = {
@@ -42,9 +60,15 @@ const TASK_VIEW_SCHEMA = {
     revision: { type: 'integer', required: true },
     subject: { type: 'string', required: true },
     description: { type: 'string', required: true },
-    status: { type: 'string', required: true, enum: ['pending', 'in_progress', 'completed', 'deleted'] },
+    status: { type: 'string', required: true, enum: ['pending', 'dispatching', 'failed', 'in_progress', 'completed', 'deleted'] },
     owner: { type: 'string' },
     blockedBy: { type: 'array', required: true, items: { type: 'string' } },
+    creatorName: { type: 'string' }, parentTaskId: { type: 'string' },
+    reads: DECLARATIONS, writes: DECLARATIONS,
+    conflicts: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+      resource: { type: 'string', required: true }, taskId: { type: 'string', required: true },
+      owner: { type: 'string', required: true }, access: { type: 'string', required: true },
+    } } },
     writeScopes: { type: 'array', required: true, items: { type: 'string' } },
     ready: { type: 'boolean', required: true },
     writeScopeWarnings: { type: 'array', required: true, items: { type: 'string' } },
@@ -81,7 +105,8 @@ function jsonOutput<const S extends ValueSchemaSpec>(schema: S): {
 type NamedTaskView = Omit<TeamTaskView, 'ownerId' | 'ownerName'> & { readonly owner?: string }
 
 /** Names of the Team tools added for Agents in Team mode. */
-const TEAM_TOOL_NAMES: readonly string[] = ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']
+const CONTROLS = ['start', 'pause', 'resume', 'finish'] as const
+const TEAM_TOOL_NAMES: readonly string[] = ['team_resource_list', 'team_resource_get', 'team_schedule_status', 'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']
 
 /** Recover the caller of a Team tool; only an Agent-less direct batch lacks one. */
 function callingAgent(agent: Agent | undefined, toolName: string): Agent {
@@ -104,7 +129,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       throw new Error(`tool-agent-team: ${key} is no longer supported; create teammates with a subagent tool`)
     }
   }
-  const withOwnerName = ({ ownerId, ownerName, ...task }: TeamTaskView): NamedTaskView =>
+  const withOwnerName = ({ ownerId, ownerName, createdBy: _creator, ...task }: TeamTaskView): NamedTaskView =>
     ownerId === undefined ? task : { ...task, owner: ownerName ?? ownerId }
   const enabled = (agent: Agent | undefined): boolean => {
     if (agent === undefined) return false
@@ -117,7 +142,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
   }
   const tools = new AgentToolRegistry()
-  const sync = (agent: Agent): void => { tools.set(agent, enabled(agent) ? TEAM_TOOL_NAMES : []) }
+  const sync = (agent: Agent): void => { tools.set(agent, enabled(agent)
+    ? ctx.subagents.rootOf(agent) === agent ? [...TEAM_TOOL_NAMES, ...CONTROLS.map(op => 'team_schedule_' + op)] : TEAM_TOOL_NAMES
+    : []) }
   const syncAll = (): void => { for (const agent of ctx.agents.list()) sync(agent) }
   ctx.on('agent/created', ({ agent }) => { sync(agent) })
   ctx.on('subagent/start', ({ id }) => {
@@ -141,11 +168,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       subject: { type: 'string', required: true, description: 'Concise task title.' },
       description: { type: 'string', required: true, description: 'Complete task details and acceptance criteria.' },
       blocked_by: { type: 'array', items: { type: 'string' }, description: 'Task ids that must complete first.' },
-      write_scopes: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Advisory file or directory prefixes relative to the workspace root; no absolute paths or ".." segments. Omit or pass [] if no workspace files will be modified.',
-      },
+      reads: { ...DECLARATIONS, required: true },
+      writes: { ...DECLARATIONS, required: true },
+      parent_task_id: { type: 'string', description: 'Optional source task. Does not imply execution order.' },
     },
     output: jsonOutput(TASK_VIEW_SCHEMA),
     async execute(args, exec) {
@@ -154,7 +179,8 @@ export function apply(ctx: Context, config: Config = {}): void {
         subject: args.subject,
         description: args.description,
         ...args.blocked_by === undefined ? {} : { blockedBy: args.blocked_by.map(brandString<TeamTaskId>) },
-        ...args.write_scopes === undefined ? {} : { writeScopes: args.write_scopes },
+        reads: args.reads, writes: args.writes,
+        ...(args.parent_task_id !== undefined && { parentTaskId: brandString<TeamTaskId>(args.parent_task_id) }),
       }, exec.signal)
       return withOwnerName(task)
     },
@@ -167,7 +193,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     parameters: {
       status: {
         type: 'string',
-        enum: ['pending', 'in_progress', 'completed'],
+        enum: ['pending', 'dispatching', 'failed', 'in_progress', 'completed'],
         description: 'Optional exact status filter.',
       },
       owner: { type: 'string', description: 'Optional owner agent name filter; cannot be combined with unowned.' },
@@ -210,12 +236,12 @@ export function apply(ctx: Context, config: Config = {}): void {
       task_id: { type: 'string', required: true, description: 'Shared task id.' },
     },
     output: jsonOutput(TASK_VIEW_SCHEMA),
-    // Board reads project the Team Lead journal without appending to it.
+    // A concurrent acknowledgement only advances an existing reservation owned by this caller.
     isConcurrencySafe: () => true,
-    execute(args, exec) {
+    async execute(args, exec) {
       const caller = callingAgent(exec.agent, 'team_task_get')
-      const task = ctx.agentTeams.getTask(caller, brandString<TeamTaskId>(args.task_id))
-      return Promise.resolve(withOwnerName(task))
+      const task = await ctx.agentTeams.readAssignment(caller, brandString<TeamTaskId>(args.task_id))
+      return withOwnerName(task)
     },
   })), 'tool-agent-team.team_task_get')
 
@@ -235,7 +261,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       subject: { type: 'string', description: 'Replacement title for edit.' },
       description: { type: 'string', description: 'Replacement details for edit.' },
       blocked_by: { type: 'array', items: { type: 'string' }, description: 'Complete blocker list for set_dependencies.' },
-      write_scopes: { type: 'array', items: { type: 'string' }, description: 'Replacement workspace-relative write scopes for edit. Omit to keep current scopes; [] clears them.' },
+      reads: DECLARATIONS, writes: DECLARATIONS,
       owner: { type: 'string', description: 'Agent name of the root or any continuable descendant for root-only reassign; omit to unassign.' },
     },
     output: jsonOutput(TASK_VIEW_SCHEMA),
@@ -249,12 +275,64 @@ export function apply(ctx: Context, config: Config = {}): void {
         ...args.subject === undefined ? {} : { subject: args.subject },
         ...args.description === undefined ? {} : { description: args.description },
         ...args.blocked_by === undefined ? {} : { blockedBy: args.blocked_by.map(brandString<TeamTaskId>) },
-        ...args.write_scopes === undefined ? {} : { writeScopes: args.write_scopes },
+        ...(args.reads && { reads: args.reads }), ...(args.writes && { writes: args.writes }),
         ...args.owner === undefined ? {} : { owner: await ctx.subagents.resolveName(caller, args.owner, exec.signal) },
       }, exec.signal)
       return withOwnerName(task)
     },
   })), 'tool-agent-team.team_task_update')
+  for (const operation of [...CONTROLS, 'status'] as const) {
+    const name = 'team_schedule_' + operation
+    ctx.effect(() => tools.register(defineTool({
+      name, host: 'independent',
+      description: operation === 'status' ? 'Inspect automatic dispatch and current tree capacity.'
+        : 'Lead only: ' + operation + ' automatic dispatch. Finish requires the reviewed revision.',
+      parameters: {
+        revision: { type: 'integer', description: 'Reviewed schedule revision for finish.' },
+        ...(operation === 'start' && { goal: { type: 'string' as const, description: 'Overall goal and acceptance criteria.' } }),
+      },
+      output: jsonOutput({ type: 'object', additionalProperties: false, properties: {
+        goal: { type: 'string' },
+        available: { type: 'integer', required: true }, ready: { type: 'integer', required: true },
+        resourceBlocked: { type: 'integer', required: true }, dependencyBlocked: { type: 'integer', required: true },
+        writeHotspotThreshold: { type: 'integer', required: true },
+        hotspots: { type: 'array', required: true, items: { type: 'object', additionalProperties: false,
+          properties: { resource: { type: 'string', required: true }, writers: IDS } } },
+        status: { type: 'string', required: true }, revision: { type: 'integer', required: true },
+        running: { type: 'integer', required: true }, limit: { type: 'integer', required: true }, reason: { type: 'string' },
+      } }),
+      isConcurrencySafe: () => operation === 'status',
+      async execute(args, exec) {
+        return ctx.agentTeams.schedule(callingAgent(exec.agent, name), operation, args.revision, args.goal)
+      },
+    })), 'tool-agent-team.' + name)
+  }
+  ctx.effect(() => tools.register(defineTool({
+    name: 'team_resource_list', host: 'independent', description: 'List shared resources, current holders and pending tasks.',
+    parameters: { cursor: { type: 'integer' }, limit: { type: 'integer' } },
+    output: jsonOutput({ type: 'object', additionalProperties: false, properties: {
+      resources: { type: 'array', required: true, items: RESOURCE_VIEW }, nextCursor: { type: 'integer' },
+    } }),
+    isConcurrencySafe: () => true,
+    async execute({ cursor = 0, limit = 50 }, exec) {
+      if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        throw new ToolArgsError(['Use a nonnegative cursor and a limit from 1 to 100'])
+      }
+      const rows = ctx.agentTeams.listResources(callingAgent(exec.agent, 'team_resource_list'))
+      return { resources: rows.slice(cursor, cursor + limit), ...(cursor + limit < rows.length && { nextCursor: cursor + limit }) }
+    },
+  })), 'tool-agent-team.team_resource_list')
+  ctx.effect(() => tools.register(defineTool({
+    name: 'team_resource_get', host: 'independent', description: 'Inspect a resource by its shared board id.',
+    parameters: { id: { type: 'string', required: true } },
+    output: jsonOutput(RESOURCE_VIEW),
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const row = ctx.agentTeams.listResources(callingAgent(exec.agent, 'team_resource_get')).find(r => r.id === args.id)
+      if (!row) throw new ToolArgsError(['Unknown resource id. Check team_resource_list.'])
+      return row
+    },
+  })), 'tool-agent-team.team_resource_get')
   // Including after registration lets a name conflict fail this plugin at load.
   ctx.tools.include(tools)
   // Agents created before this plugin loaded receive no creation event.

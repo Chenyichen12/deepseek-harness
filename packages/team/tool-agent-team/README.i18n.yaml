@@ -3,14 +3,14 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/team/tool-agent-team/README.md
 /:
-  en: ca1947ba4777c2a0
-  zh: bed18854b761aae4
+  en: d2e455ec038c08c4
+  zh: b2d43c2787540861
 /deepseek-ai-dsh-tool-agent-team:
   en: 533f0cbcca7f6d2e
   zh: df480f25b4808b57
 /deepseek-ai-dsh-tool-agent-team/summary:
-  en: 3cfb2bbd5dd3b89e
-  zh: 070007c2ee2cec11
+  en: a67d614af8d25bfe
+  zh: fba09aa1e8a520f5
 /deepseek-ai-dsh-tool-agent-team/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
@@ -24,8 +24,8 @@
   en: ef59c1e6be24bb1f
   zh: bcfeb501de8fa2c7
 /deepseek-ai-dsh-tool-agent-team/use-this-package/what-the-model-can-do:
-  en: aeb0b479b6268345
-  zh: e9334d608b4f9053
+  en: 4f1fe5c659ae831b
+  zh: aad9c340603a4a7f
 /deepseek-ai-dsh-tool-agent-team/use-this-package/what-success-and-failure-look-like:
   en: bf1eb0e693610f5b
   zh: 2b29e5cf63623909
@@ -36,11 +36,11 @@
   en: da57dfd727a748d5
   zh: c5ea9419538d78e8
 /deepseek-ai-dsh-tool-agent-team/understand-the-implementation/source-map:
-  en: 9e2263305281dc61
-  zh: 969bf3a54940d9fc
+  en: 933c5318cb263c87
+  zh: 1b5d9341de5e69ad
 /deepseek-ai-dsh-tool-agent-team/understand-the-implementation/policy-and-tools:
-  en: 43bd96b9e2af552e
-  zh: 46e45a8909b64194
+  en: 9cbed45cc5798182
+  zh: 6ec1723a15d08e49
 /deepseek-ai-dsh-tool-agent-team/understand-the-implementation/scoped-registration-and-teardown:
   en: 9a72b1ff941c1986
   zh: c6442593685920a8
@@ -69,10 +69,10 @@
   en: d6918434714cf05a
   zh: eef799d16e0c8f4b
 /deepseek-ai-dsh-tool-agent-team/model-experience/task-tool-schemas/what-the-model-sees:
-  en: 60ebf4743dac10a4
-  zh: 2543f538b52a2980
+  en: b4847a0ce7b9dce2
+  zh: 8fd1e319397f5eda
 /deepseek-ai-dsh-tool-agent-team/model-experience/task-tool-schemas/token-effect:
-  en: 36eef5d7c07ed17c
+  en: e96ab1af7b6000f1
   zh: 1e85f1118a5a8277
 /deepseek-ai-dsh-tool-agent-team/model-experience/task-tool-schemas/kv-cache-effect:
   en: 41bfcd6adb8058f5

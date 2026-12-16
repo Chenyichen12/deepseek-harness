@@ -53,11 +53,11 @@ interface TeamMessageSource {
 
 ## Shared task DAG
 
-Every task event stores a complete snapshot. `revision` is the compare-and-set value and increments by one per mutation. `blockedBy` edges must name non-deleted tasks and keep the graph acyclic. `writeScopes` are normalized advisory path prefixes rather than locks.
+Every task event stores a complete snapshot. `revision` is the compare-and-set value and increments by one per mutation. `blockedBy` edges must name non-deleted tasks and keep the graph acyclic. Historical `writeScopes` represent directory writes. New task records store normalized `reads` and `writes`.
 
 ```ts type-equiv
 /** Whole durable task snapshot; every mutation increments {@link revision}. */
-interface TeamTaskSnapshot {
+interface TeamTaskSnapshot extends TaskDetails {
   readonly id: TeamTaskId
   readonly revision: number
   readonly subject: string
@@ -71,7 +71,7 @@ interface TeamTaskSnapshot {
 }
 ```
 
-`pending` is unstarted or released, `in_progress` carries an owner, `completed` satisfies blockers, and `deleted` is a retained tombstone. Views expose `ownerId`, readiness, and advisory write-scope overlap without changing the durable snapshot.
+Tasks in `dispatching` or `in_progress` hold resources. A `failed` task awaits review. Views include creator, source and conflicts.
 
 <a id="web-projection"></a>
 
@@ -83,7 +83,8 @@ The root Session publishes non-deleted task views through `SessionProjectionMap.
 
 ```ts type-equiv
 /** Runtime-enriched task view returned to tools and hosts. */
-interface TeamTaskView {
+interface TeamTaskView extends TaskDetails {
+  readonly conflicts?: TeamConflict[]
   readonly id: TeamTaskId
   readonly revision: number
   readonly subject: string
@@ -108,6 +109,8 @@ interface TeamTaskView {
 interface TeamProjection {
   readonly enabled: boolean
   readonly tasks: TeamTaskView[]
+  readonly resources?: TeamResourceView[]
+  readonly schedule?: TeamSchedule
   readonly failure?: string
 }
 ```
@@ -155,7 +158,7 @@ isEnabled(caller: Agent): boolean
 /**
  * Create one unowned pending task in the Team Lead log.
  * @param caller - exact live Team member creating the task.
- * @param request - task text, blockers, and advisory write scopes.
+ * @param request - task text, blockers and resource declarations.
  * @param signal - cancellation before the task event is appended; omitted means no cancellation.
  * @returns the revision-one task view.
  * @throws TEAM_TASK_PERSISTENCE_UNCONFIRMED when the task is visible but durability is unknown; read it before retrying.
@@ -169,6 +172,13 @@ async createTask(caller: Agent, request: CreateTeamTaskRequest, signal?: AbortSi
  * @returns the latest task value and derived readiness diagnostics.
  */
 getTask(caller: Agent, id: TeamTaskId): TeamTaskView
+
+/** Acknowledge the caller's dispatch before returning its first editable revision.
+ * @param caller - live member reading the task.
+ * @param id - shared task id.
+ * @returns the latest task view.
+ */
+async readAssignment(caller: Agent, id: TeamTaskId): Promise<TeamTaskView>
 
 /**
  * List current non-deleted tasks in numeric creation order.
@@ -186,6 +196,20 @@ listTasks(caller: Agent): TeamTaskView[]
  * @throws TEAM_TASK_PERSISTENCE_UNCONFIRMED when the task is visible but durability is unknown; read it before retrying.
  */
 async updateTask(caller: Agent, request: UpdateTeamTaskRequest, signal?: AbortSignal): Promise<TeamTaskView>
+
+/** Inspect declared resources and their holders.
+ * @param caller - a live member.
+ * @returns the shared board's resources.
+ */
+listResources(caller: Agent): TeamResourceView[]
+
+/** Inspect the scheduler or change admission as Lead.
+ * @param caller - current Team member.
+ * @param action - operation on this root.
+ * @param revision - review revision for finish.
+ * @returns the current run and capacity.
+ */
+async schedule(caller: Agent, action: 'start' | 'resume' | 'pause' | 'finish' | 'status', revision?: number): Promise<TeamSchedule>
 ```
 
 Types: [Agent](core.md)

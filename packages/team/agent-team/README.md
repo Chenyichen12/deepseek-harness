@@ -70,11 +70,19 @@ Members use standard `list_agents` to discover the tree and `send_message` to co
 
 ### Shared task board
 
-Any member can add a task with a title, details, optional dependencies on other tasks, and optional hints about which files it will touch. A task is claimable only while pending and when every dependency is complete. A rejected claim identifies a non-pending status or unfinished dependencies with `TEAM_TASK_BLOCKED`; ownership checks still run first.
+Any member can create work and declare its reads and writes. The board records the creator separately from the owner. A source task groups split work. Explicit dependencies determine ordering.
 
 A member claims a task to start work, completes it, releases it, or reopens it. The root can reassign a task to itself or any reachable continuable descendant. Other members claim tasks themselves. Every change is compare-and-set, so stale updates cannot overwrite newer work.
 
-Pending and in-progress tasks report advisory warnings when their write scopes overlap another in-progress task. Completed and deleted tasks report no overlap warnings. Warnings never block operations. Deleted tasks stay in history but disappear from the active list.
+Workspace-relative files and directories support shared reads and exclusive writes. A directory covers descendants. Claims, assignments and changes check the whole declaration in one root transaction. A conflicting edit retains the old grant and revision. Use `send_message` to coordinate with holders before retrying. The board cannot intercept filesystem access.
+
+The Lead publishes independent tasks and calls `team_schedule_start` once with a `goal` describing the objective and acceptance criteria. The goal consumes no slot. The Lead checks `team_schedule_status` for available slots, ready work, resource and dependency blockers and overlapping writers. Team notices flag spare capacity, failed tasks and contention. Owners can narrow active declarations or prepare changes for a single integrator. The scheduler prefers ready tasks with fewer conflicts and fills available subagent slots whenever members add or release work. Set `schedulerProvider` to a continuable provider (default `spawn`). Set `agent-team.config.writeHotspotThreshold` to the minimum number of distinct competing writers that triggers a Lead notice (default 5, integer ≥ 2). The board counts each pending or assigned task once per overlapping write scope, including pending dependencies and requested access changes. Completed tasks stop counting immediately. Smaller queues still serialize writes. The `maxWriterBypasses` setting (default 8) limits rounds that bypass waiting writers. Dispatching and in-progress tasks hold resources. A worker that exits without completing its assignment leaves a failed task for the Lead to inspect and reopen.
+
+The board serializes reservations while allowing independent workers to start concurrently. A running worker can publish independent tasks with `parent_task_id` even at its delegation depth limit.
+
+Host logs tagged `team/dependency-change` record resource edits and dependency updates with the root, task, actor, revision, previous declarations, request and outcome. Conflicts include holders. Read the task again before acting on an unconfirmed save.
+
+Inspect `team_schedule_status`. Use `team_schedule_pause` to stop new dispatches and `team_schedule_resume` to continue. Reconcile historical owners before resuming a restored Session. Once all tasks complete and workers settle, pass the review revision to `team_schedule_finish`. Late work invalidates review and resumes dispatch.
 
 ### Waiting and interruption
 
@@ -131,7 +139,7 @@ Peer messaging, Steer delivery, cold resume, and sender framing belong to the su
 
 ### Shared task board
 
-Tasks are complete versioned snapshots. Mutations require `expectedRevision`; stale updates report `TEAM_TASK_STALE_REVISION`. Numeric `task-<n>` ids stay within the safe-integer range. Deleted tasks remain replay tombstones but do not consume `maxTasks` or appear in `listTasks()`. Normalized workspace-relative `writeScopes` warn about overlapping in-progress work without blocking claims or authorizing writes.
+Tasks are complete versioned snapshots. Mutations require `expectedRevision`; stale updates report `TEAM_TASK_STALE_REVISION`. Numeric `task-<n>` ids stay within the safe-integer range. Deleted tasks remain replay tombstones but do not consume `maxTasks` or appear in `listTasks()`. Historical `writeScopes` act as directory writes.
 
 ### Durability model
 
@@ -139,7 +147,7 @@ Team requires `sessionPersistence` before activation. `Service.init` awaits regi
 
 Task mutations honor cancellation before appending `team/task` to the exact live root Session, then await the flush. Cancellation cannot retract an appended record. A failed flush or one with no participating listener raises `TEAM_TASK_PERSISTENCE_UNCONFIRMED` with the task id and revision: the task is already visible, but durability is unknown. Read that task before retrying. Task records remain log-only. No committed task or historical payload generation is rewritten.
 
-The projection ignores historical roster and mailbox records without validating or retaining their payloads. It stores only the task board, saved mode, and recovery metadata. Version-7 checkpoints without `ownerName` remain usable; suffix replay records names from later task events without backfilling historical tasks. Incompatible projection checkpoints rebuild from the unchanged Session log; see the [upgrade guide](../../../docs/upgrade-guide/v0.2.1-rc.3/team-projection/guide.md).
+The projection ignores historical roster and mailbox records without validating or retaining their payloads. Version 9 stores the schedule and resource timeline, tasks, pending resource changes, scheduler reports, mode selection and recovery metadata. Incompatible projection checkpoints rebuild from the unchanged Session log; see the [upgrade guide](../../../docs/upgrade-guide/v0.2.1-rc.3/team-projection/guide.md).
 
 ### Disposal
 
@@ -149,7 +157,7 @@ Unloading the service unregisters the projection. The retained handle remains re
 
 The `agentTeam` projection publishes non-deleted task views and any failure beside the last valid state. Historical roster and mailbox records cannot cause a task-board projection failure. A failed projection rejects task reads and mutations with `TeamError` `TEAM_STATE_CORRUPT` without appending task events. Mode selections can still be saved and applied, including disabling Team; the projection failure remains visible. Invalid mode payloads retain the last valid selection and publish a projection failure. The [subsystem reference](../../../docs/subsystems/agent-team.md#web-projection) defines the wire types.
 
-The [Web UI](../../client/ui-agent-team/README.md) displays tasks only. Ordinary subagent navigation owns the member list; task owner labels display the owner's full name, or its Session id when the owner has no name.
+The [Web UI](../../client/ui-agent-team/README.md) displays tasks, resources and scheduler state. Ordinary subagent navigation owns the member list; task owner labels display the owner's full name, or its Session id when the owner has no name.
 
 </details>
 
@@ -193,7 +201,7 @@ These limits describe what a team cannot do yet or what needs special operationa
 
 - **Whole-view broadcasts** — each task change sends the complete non-deleted board to connected browsers.
 - **One process** — members can observe shared filesystem edits; this package provides no worktree, remote member, merge, or filesystem lock.
-- **Advisory write scopes** — Bash, formatters, code generators, and direct external writers can bypass filesystem version checks; Leads must coordinate ownership and review the final diff.
+- **Filesystem access** — Bash, formatters, code generators, and direct external writers can bypass filesystem version checks; Leads must coordinate ownership and review the final diff.
 - **Notices reach live local members only** — cold members are not restored, and idle members remain idle until explicitly resumed.
 
 - **Communication stays within one tree** — members cannot message unrelated Teams; only ancestors can interrupt descendants.

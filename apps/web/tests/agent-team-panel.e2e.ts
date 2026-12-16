@@ -370,6 +370,49 @@ describe('web e2e: agent teamwork panel', () => {
     expect(tripwire.pageErrors).toEqual([])
   })
 
+  it('shows live resource holders and pending tasks without increasing the task count', async () => {
+    const agent = scaffold.ctx.agents.list()[0]!
+    const board = scaffold.ctx.agentTeams
+    const enabled = board.isEnabled(agent)
+    if (!enabled) await board.setEnabled(agent, true)
+    const path = { kind: 'path', type: 'file', path: 'src/' + 'long-directory/'.repeat(8) + 'index.ts' } as const
+    const first = await board.createTask(agent, { subject: 'Read file', description: 'Inspect', reads: [path], writes: [] })
+    const reader = await board.updateTask(agent, { action: 'claim', taskId: first.id, expectedRevision: 1 })
+    const writer = await board.createTask(agent, {
+      subject: 'Change file', description: 'Edit', reads: [], writes: [path], parentTaskId: reader.id,
+    })
+    try {
+      const tasks = await showSharedTasksSection(page)
+      await tasks.getByText(first.subject, { exact: true }).waitFor()
+      expect(await tasks.locator('[data-activity-badge="total"] [aria-hidden="true"]').textContent()).toBe('2')
+      const resources = page.locator('[data-session-panel-section="team-resources"]')
+      await resources.getByText(/0\/2 · Resources 1/u).first().click()
+      const view = resources.locator('[data-team-overview]')
+      await view.locator('summary').first().click()
+      await view.getByText('Waiting · Writes ' + writer.id, { exact: true }).waitFor()
+      expect(await view.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+      const viewport = page.viewportSize()!
+      await dismissSessionPanel(page)
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await page.setViewportSize({ width: 390, height: 740 })
+      await showSharedTasksSection(page)
+      await resources.waitFor()
+      if (!await view.isVisible()) await resources.getByText(/0\/2 · Resources 1/u).first().click()
+      if (!await view.getByRole('button', { name: 'Shared tasks' }).isVisible()) await view.locator('summary').first().click()
+      expect(await view.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+      await view.getByRole('combobox').selectOption('conflicts')
+      await view.getByText(/Change file/u).first().waitFor()
+      expect(await view.getByText(/Read file/u).count()).toBe(0)
+      await dismissSessionPanel(page)
+      await page.setViewportSize(viewport)
+      await page.emulateMedia({ colorScheme: null })
+    } finally {
+      await board.updateTask(agent, { action: 'delete', taskId: writer.id, expectedRevision: writer.revision })
+      await board.updateTask(agent, { action: 'delete', taskId: reader.id, expectedRevision: reader.revision })
+      if (!enabled) await board.setEnabled(agent, false)
+    }
+  })
+
   it('shows tasks in their own section without subagents and hides it after the last task is deleted', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-team-task-only'))
     const agent = scaffold.ctx.agents.list()[0]!
@@ -727,9 +770,10 @@ describe('web e2e: agent teamwork panel', () => {
     expect(await details.locator('p:not([data-team-task-owner])').textContent()).toBe(description)
     expect(await details.locator('[data-team-task-owner]').textContent()).toBe('Owner: Unowned')
     expect(await details.locator(':scope > *').evaluateAll(elements => elements.map(element =>
-      element.hasAttribute('data-team-task-owner') ? 'owner' : element.tagName))).toEqual(['P', 'owner'])
+      element.hasAttribute('data-team-task-owner') ? 'owner' : element.tagName).slice(0, 2))).toEqual(['P', 'owner'])
     expect(await details.locator('dl, dt, dd').count()).toBe(0)
-    for (const omitted of [task.id, blocker.subject, 'Readiness', 'Write scopes', 'Write scope warnings', 'src/web/components']) {
+    expect(await details.textContent()).toContain('src/web/components')
+    for (const omitted of [task.id, blocker.subject, 'Readiness', 'Write scopes', 'Write scope warnings']) {
       expect(await details.textContent()).not.toContain(omitted)
     }
     expect(await row.locator('[data-activity-content]').count()).toBe(1)
@@ -1022,6 +1066,31 @@ it.each(RECEIPT_LOCALES)('renders historical Team failures in $language without 
     await page.reload({ waitUntil: 'load' })
     expect(await captureFailure()).toBe(failure)
     acknowledgeReloadConnectionLoss(tripwire, warningStart)
+  })
+})
+
+it('updates the Lead goal, write hotspots and resource history from the live board', async () => {
+  await withTeamReceiptPage(RECEIPT_LOCALES[0], async (page, scaffold) => {
+    const agent = scaffold.ctx.agents.list()[0]!
+    const board = scaffold.ctx.agentTeams
+    await board.setEnabled(agent, true)
+    const first = await board.createTask(agent, { subject: 'Module A', description: 'First', writeScopes: ['src'] })
+    const owner = await board.updateTask(agent, { action: 'claim', taskId: first.id, expectedRevision: 1 })
+    for (const name of ['b', 'c', 'd', 'e']) {
+      await board.createTask(agent, { subject: 'Module ' + name, description: name, writeScopes: ['src/' + name] })
+    }
+    await board.schedule(agent, 'start', undefined, 'Deliver five modules')
+    await board.schedule(agent, 'pause')
+    await showSharedTasksSection(page)
+    const section = page.locator('[data-session-panel-section="team-resources"]')
+    await section.getByText(/0\/5 · Resources 5/u).first().click()
+    const view = section.locator('[data-team-overview]')
+    await view.getByText('Deliver five modules', { exact: true }).waitFor()
+    await view.getByText('Write hotspots 1', { exact: true }).waitFor()
+    await board.updateTask(agent, { action: 'edit', taskId: first.id, expectedRevision: owner.revision, writeScopes: ['src/a'] })
+    await view.getByText('Write hotspots 1', { exact: true }).waitFor({ state: 'detached' })
+    await view.getByText(/Schedule and resource history/u).click()
+    await view.getByText(/path:src\/a/u).waitFor()
   })
 })
 

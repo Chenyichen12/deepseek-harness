@@ -1,5 +1,5 @@
 ---
-description: "为开启 Team 的 Session提供四个任务板工具和共享任务指导。"
+description: "为开启 Team 的 Session提供任务板工具和共享任务指导。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-此包让 subagent（子智能体）树中的每个 agent 创建、认领并完成共享任务。它添加四个任务 schema 和共享任务板指导。普通 subagent 控制工具负责发现、通信、中断和收件箱等待。基础 bundle 加载服务与工具；新 Session 默认关闭 Team 模式。
+此包让 subagent（子智能体）树中的每个 agent 创建、认领并完成共享任务。它添加任务 schema 和共享任务板指导。普通 subagent 控制工具负责发现、通信、中断和收件箱等待。基础 bundle 加载服务与工具；新 Session 默认关闭 Team 模式。
 
 ## 目录
 
@@ -56,7 +56,7 @@ kind: "package-reference"
 
 任务 `owner` 参数接受 `list_agents` 显示的名称：`lead`、完整名称（例如 `reviewer/checker`）或 Session id。任务结果以 `owner` 报告该名称；所有者没有名称时报告其 Session id；`unowned: true` 筛选没有所有者的任务，`unowned: false` 筛选已分配任务。`owner` 和 `unowned` 筛选不可同时使用。Team 服务以 `ownerId` Session id 授权所有者，并在分配时将完整名称保存到 `ownerName`。根可将任务重新分配给自身或任意可达的可继续执行后代；历史名册记录不授予权限。其他 agent 自行认领就绪任务。更新会检查归属和修订。
 
-`write_scopes` 接受相对工作区根目录的文件或目录前缀，仅作提示，不接受绝对路径或 `..` 路径段。创建不修改工作区文件的任务时省略或传 `[]`；执行 `edit` 时省略会保留原范围，`[]` 会清空范围。
+创建任务时传入 `reads` 和 `writes`，每项形如 `{"kind":"path","type":"file","path":"src/index.ts"}`。目录使用 `directory`。没有访问时传空数组。编辑时省略数组表示保留原值。`parent_task_id` 记录来源。成员使用 `team_resource_list`、`team_resource_get` 和 `team_schedule_status` 检查资源和进度，Lead 通过 `team_schedule_start`、`team_schedule_pause`、`team_schedule_resume` 和 `team_schedule_finish` 控制调度。
 
 ### 成功与失败的表现
 
@@ -85,11 +85,11 @@ kind: "package-reference"
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | 插件入口、已移除键拒绝、Team 策略，以及四个按 Agent 提供的任务工具 |
+| [`src/index.ts`](src/index.ts) | 插件入口、已移除键拒绝、Team 策略，以及按 Agent 提供的任务工具 |
 
 ### 策略与工具
 
-一次插件注册提供动态的 `team:policy` 段落，以及 `ctx.tools` 所引入 `AgentToolRegistry` 中的四个任务工具。该段落和每个 Agent 的工具集合都跟随该 Agent 根 Session 的选择，包括 fork 子级。根不可用时禁用 Team 工具与指导。树权限从 `ctx.subagents.rootOf(agent)` 派生；在 `ctx.agentTeams` 中任务负责人保留为 Session id。所有者参数通过 `ctx.subagents.resolveName()` 解析，解析不授予权限。结果以 `owner: ownerName ?? ownerId` 取代保存的 `ownerId` 和 `ownerName` 字段。展示任务或编辑其内容无需读取后代目录。身份、发现、通信和等待属于 [subagent 控制工具](../../subagent/tool-subagent-control/README.zh.md)，切换 Team 模式时归属不变；开启 Team 模式只会去掉其中的结果汇报要求。subagent 运行时负责投递最终结果。
+一次插件注册提供动态的 `team:policy` 段落，以及 `ctx.tools` 所引入 `AgentToolRegistry` 中的任务工具。该段落和每个 Agent 的工具集合都跟随该 Agent 根 Session 的选择，包括 fork 子级。根不可用时禁用 Team 工具与指导。树权限从 `ctx.subagents.rootOf(agent)` 派生；在 `ctx.agentTeams` 中任务负责人保留为 Session id。所有者参数通过 `ctx.subagents.resolveName()` 解析，解析不授予权限。结果以 `owner: ownerName ?? ownerId` 取代保存的 `ownerId` 和 `ownerName` 字段。展示任务或编辑其内容无需读取后代目录。身份、发现、通信和等待属于 [subagent 控制工具](../../subagent/tool-subagent-control/README.zh.md)，切换 Team 模式时归属不变；开启 Team 模式只会去掉其中的结果汇报要求。subagent 运行时负责投递最终结果。
 
 ### 按作用域注册与拆除
 
@@ -125,11 +125,11 @@ kind: "package-reference"
 ```markdown
 Agent Teams is available in this session.
 
-The Team Lead and all teammates share the same working directory and filesystem. Edits are immediately visible to every member. Split write work into disjoint scopes, record expected write scopes on shared tasks, and use task dependencies when work must be ordered. Write-scope overlap is advisory, not a lock.
+Every member may create tasks, including while work is running. Check the board for duplicates. Declare reads and writes as workspace-relative files or directories, using [] for none. Keep writes narrow. Use blocked_by only for actual prerequisites. A parent_task_id records where the work came from and does not block execution. Reads can run together. Overlapping writes exclude other access. Before accessing new resources, edit your declarations and wait for success. On conflict use send_message to coordinate with holders. Stop safely and release before waiting in a cycle, then inform the Lead.
 
-Use the names returned by subagent, subagent_fork, or list_agents as owner when assigning or filtering shared tasks. The root can reassign tasks to itself or any continuable descendant; other agents claim ready tasks themselves. Shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. The root agent must wait for required teammates before giving the final answer.
+Lead: define the overall goal and acceptance criteria. Split substantial work into independently verifiable tasks by component, file, test, or investigation. Publish independent tasks together with team_task_create, then call team_schedule_start once with goal. Manage tasks and resources throughout the run. Check team_schedule_status for capacity, blockers and hotspots. Let ordinary writer queues drain. Only consider splitting resources listed in hotspots at the configured writeHotspotThreshold. For those, coordinate narrower scopes with holders or assign a single integrator. When slots are free and useful work remains, keep splitting and publishing ready tasks. Delegate independent reviews and tests early. Avoid broad directory writes, artificial dependencies, duplicate assignments, and busywork. The scheduler dispatches new tasks automatically. Review failures and resolve blockers. Team notices wake wait_agent when capacity or contention needs attention. Recheck the board after worker notices or a timeout. At review, verify results and call team_schedule_finish with its revision. A new task invalidates review.
 
-Task changes do not end wait_agent calls, add inbox messages, or start idle agents. Use send_message when another agent needs to act on a task.
+Workers: read your assignment with team_task_get. You should do your work and learn more about this task, If your assignment is large, consider splitting it into independently verifiable tasks and publishing them with team_task_create, with parent_task_id set to your task id. You can do this even at the delegation depth limit. Coordinate scope transfers before another worker writes. Release unused resources promptly and keep working on your own part. Do not wait for child work while holding resources it needs. Publish a dependent integration task if necessary. Report results and complete your assignment with its latest revision. Use list_agents and send_message for coordination.
 ```
 
 #### Token 影响
@@ -144,7 +144,7 @@ Task changes do not end wait_agent calls, add inbox messages, or start idle agen
 
 #### 模型看到什么
 
-每个成员接收[生成工具目录](../../../docs/tool-catalog.zh.md#deepseek-aidsh-tool-agent-team)中的相同四个任务 schema。结果是紧凑的 JSON 任务视图或分页。仅根可重新分配的限制在执行时实施，而非通过不同 schema 实施。
+每个成员接收[生成工具目录](../../../docs/tool-catalog.zh.md#deepseek-aidsh-tool-agent-team)中的相同任务 schema。结果是紧凑的 JSON 任务视图或分页。仅根可重新分配的限制在执行时实施，而非通过不同 schema 实施。
 
 #### Token 影响
 

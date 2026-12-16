@@ -340,16 +340,16 @@ describe('continuable activation capacity', () => {
     }
   })
 
-  it('defaults to eight live children and reuses capacity after settlement', async () => {
+  it('defaults to fifty live children and reuses capacity after settlement', async () => {
     const release = Promise.withResolvers<undefined>()
     const adapter = new GatedAdapter([
-      ...Array.from({ length: 8 }, () => ({ chunks: textResponse('done'), gate: release.promise })),
+      ...Array.from({ length: 50 }, () => ({ chunks: textResponse('done'), gate: release.promise })),
       { chunks: textResponse('replacement') },
     ])
     const { ctx, parent } = await setupWith(adapter)
     parkParent(ctx, parent)
     try {
-      const started = await Promise.all(Array.from({ length: 8 }, () => ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })))
+      const started = await Promise.all(Array.from({ length: 50 }, () => ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })))
       await expect(ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })).rejects.toMatchObject({ code: 'ACTIVATION_LIMIT_REACHED' })
       release.resolve(undefined)
       await Promise.all(started.map(child => waitNoActivation(ctx, child.childId)))
@@ -3278,7 +3278,7 @@ describe('continuable review regressions', () => {
     turn.resolve(undefined)
     try {
       await cleaning.promise
-      expect(ctx.subagents.capacityOf(parent)).toEqual({ running: 1, limit: 8 })
+      expect(ctx.subagents.capacityOf(parent)).toEqual({ running: 1, limit: 50 })
       expect(observed).not.toHaveBeenCalled()
       expect(ended).not.toHaveBeenCalled()
       expect(followup).not.toHaveBeenCalled()
@@ -3288,7 +3288,7 @@ describe('continuable review regressions', () => {
       await started.dispose()
     }
     await expect(started.result).resolves.toMatchObject({ stopReason: 'completed' })
-    expect(ctx.subagents.capacityOf(parent)).toEqual({ running: 0, limit: 8 })
+    expect(ctx.subagents.capacityOf(parent)).toEqual({ running: 0, limit: 50 })
     expect(ended).toHaveBeenCalledTimes(1)
     expect(followup.mock.calls.length + steer.mock.calls.length).toBe(1)
     expect(managerState(ctx).resident.get(started.childId)).toBeUndefined()

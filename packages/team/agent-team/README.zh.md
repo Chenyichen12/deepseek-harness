@@ -70,11 +70,19 @@ kind: "package-reference"
 
 ### 共享任务板
 
-任何成员都可以添加任务，包含标题、详情、对其他任务的可选依赖，以及可选的文件触及提示。只有 pending 且全部依赖完成的任务才可 claim。认领被拒绝时，`TEAM_TASK_BLOCKED` 会指出当前非 pending 状态或依赖未完成；仍先检查所有权。
+任何成员都可以创建任务并声明读写资源。创建者与执行者分别记录，来源任务用于组织拆分关系，只有显式依赖决定执行顺序。
 
 成员可认领任务开始工作、完成任务、释放任务或重新打开任务。根 agent 可将任务重新分配给自身或任意可达的可继续执行后代。其他成员自行认领任务。所有变更均采用比较并交换，过期更新无法覆盖较新的工作。
 
-pending 和 in-progress 任务会提示与其他 in-progress 任务的写入范围重叠。completed 和 deleted 任务不再返回重叠警告。警告不会阻止操作。已删除任务保留在历史中，但从活动列表中消失。
+文件和目录使用工作区相对路径。多个任务可以同时读取，写入与重叠的读取和写入互斥。领取、派发及修改资源都在根会话事务中检查。修改冲突保留原占用和版本，使用 `send_message` 联系持有者后重试。工具不拦截底层文件操作。
+
+Lead 发布独立任务后调用一次 `team_schedule_start`，用 `goal` 记录总目标和验收标准。总目标不占用执行槽。Lead 通过 `team_schedule_status` 查看空闲容量、就绪任务、资源和依赖阻塞以及写入热点。团队通知提醒 Lead 关注闲置容量、失败任务和资源竞争。负责人可以缩小写入范围，也可以并行准备变更后交给一个任务统一集成。调度器优先选择冲突较少的就绪任务，按子智能体树的容量补位。任意成员新增任务都会触发调度。`schedulerProvider` 默认使用 `spawn`，必须支持继续执行。通过 `agent-team.config.writeHotspotThreshold` 设置触发 Lead 热点通知的最少写任务数，默认 5，取值为不小于 2 的整数。看板统计待处理、派发中和执行中的任务声明或申请写入的重叠范围，按任务去重。等待前置依赖的任务也计入，已完成的任务立即排除。未达到阈值时写入仍互斥。`maxWriterBypasses` 默认值为 8，用于限制等待中的写任务被跳过的轮数。派发中和进行中的任务占用资源。子智能体退出时仍未完成的任务标记为失败，Lead 核对后可重新打开任务。
+
+看板串行预留资源，允许多个互不冲突的任务同时启动子智能体。运行中的成员可以直接发布独立任务，使用 `parent_task_id` 标记来源，不必自行派生下一级智能体。
+
+Host 的 `team/dependency-change` 日志记录资源编辑和依赖更新。每条记录包含会话、任务、操作人、版本、原声明、申请内容及结果。冲突记录包含占用方。保存未确认时，先重读任务再决定下一步。
+
+使用 `team_schedule_status` 核对进度。`team_schedule_pause` 暂停新增派工，`team_schedule_resume` 恢复调度。会话恢复后先核对历史占用，再恢复调度。所有任务完成且执行者退出后，Lead 使用待验收的版本号调用 `team_schedule_finish`。验收期间新增任务将使该版本失效。
 
 ### 等待与中断
 
@@ -131,7 +139,7 @@ subagent 服务通过 `subagents.rootOf()` 解析当前在线调用者的根。�
 
 ### 共享任务板
 
-任务是完整的版本化快照。修改必须携带 `expectedRevision`；过期更新报告 `TEAM_TASK_STALE_REVISION`。数字形式的 `task-<n>` id 保持在安全整数范围内。删除的任务保留为重放墓碑，但不占用 `maxTasks`，也不出现在 `listTasks()` 中。规范化的工作区相对 `writeScopes` 会警告进行中工作的重叠，而不阻止认领或授权写入。
+任务是完整的版本化快照。修改必须携带 `expectedRevision`；过期更新报告 `TEAM_TASK_STALE_REVISION`。数字形式的 `task-<n>` id 保持在安全整数范围内。删除的任务保留为重放墓碑，但不占用 `maxTasks`，也不出现在 `listTasks()` 中。旧任务的 `writeScopes` 按目录写入范围处理。
 
 ### 持久性模型
 
@@ -139,7 +147,7 @@ Team 在激活前要求 `sessionPersistence` 可用。`Service.init` 等待 `age
 
 任务修改在向当前在线根 Session 追加 `team/task` 前响应取消，随后等待刷盘完成。取消不能撤回已追加的记录。刷盘失败或没有监听器参与时，以 `TEAM_TASK_PERSISTENCE_UNCONFIRMED` 报告任务 id 和修订号：任务已可见，但持久性未知。重试前先读取该任务。任务记录仅保留在日志中。不重写已提交任务或历史载荷代次。
 
-投影忽略历史名册与邮箱记录，不校验或保留其载荷。投影仅保存任务板、模式选择和恢复元数据。缺少 `ownerName` 的第 7 版检查点仍可复用；后缀回放从后续任务事件记录名称，不回填历史任务。不兼容的投影检查点从未改写的 Session 日志重建；参见[升级指南](../../../docs/upgrade-guide/v0.2.1-rc.3/team-projection/guide.zh.md)。
+投影忽略历史名册与邮箱记录，不校验或保留其载荷。第 9 版投影保存调度与资源变更时间线、任务、资源申请、调度报告、模式选择和恢复元数据。不兼容的投影检查点从未改写的 Session 日志重建；参见[升级指南](../../../docs/upgrade-guide/v0.2.1-rc.3/team-projection/guide.zh.md)。
 
 ### Dispose
 
@@ -149,7 +157,7 @@ Team 在激活前要求 `sessionPersistence` 可用。`Service.init` 等待 `age
 
 `agentTeam` 投影发布未删除任务视图，并在最后有效状态旁报告失败。历史名册与邮箱记录不会导致任务板投影失败。投影失败后，任务读取和修改均以 `TeamError` `TEAM_STATE_CORRUPT` 报错，不再追加任务事件。模式选择仍可保存并生效，包括关闭 Team；投影错误持续可见。无效模式载荷保留最后有效选择，并发布投影错误。[子系统参考](../../../docs/subsystems/agent-team.zh.md#web-projection)定义线上的类型。
 
-[Web UI](../../client/ui-agent-team/README.zh.md)仅展示任务。普通 subagent 导航负责成员列表；任务所有者标签显示所有者的完整名称，所有者没有名称时显示其 Session id。
+[Web UI](../../client/ui-agent-team/README.zh.md)展示任务、资源和调度状态。普通 subagent 导航负责成员列表；任务所有者标签显示所有者的完整名称，所有者没有名称时显示其 Session id。
 
 </details>
 
@@ -193,7 +201,7 @@ Team 在激活前要求 `sessionPersistence` 可用。`Service.init` 等待 `age
 
 - **全量视图广播** — 每次任务变更向已连接浏览器发送完整的未删除任务板。
 - **单进程** — 成员可观察共享文件系统编辑；此包不提供 worktree、远程成员、合并或文件系统锁。
-- **write scope 仅作提示**——Bash、formatter、代码生成器与直接外部写入可以绕过文件版本检查；Lead 必须协调 owner 并检查最终 diff。
+- **文件系统访问**——Bash、formatter、代码生成器与直接外部写入可以绕过文件版本检查；Lead 必须协调 owner 并检查最终 diff。
 - **任务更新不会恢复成员** — 需要成员继续工作时发送明确消息。
 
 - **通信限定在一棵树内**——成员不能向无关 Team 发消息；只有祖先能中断后代。

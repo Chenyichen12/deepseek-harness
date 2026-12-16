@@ -1,5 +1,5 @@
 ---
-description: "Four task-board tools and shared-task guidance for Team-enabled Sessions."
+description: "Task and resource tools and shared-task guidance for Team-enabled Sessions."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-This package lets every agent in a subagent tree create, claim, and complete shared tasks. It adds four task schemas and shared-board guidance. Ordinary subagent controls own discovery, messaging, interruption, and inbox waiting. The base bundle loads the service and tools; new Sessions default to Team mode off.
+This package lets every agent in a subagent tree create, claim, and complete shared tasks. It adds task and resource schemas and shared-board guidance. Ordinary subagent controls own discovery, messaging, interruption, and inbox waiting. The base bundle loads the service and tools; new Sessions default to Team mode off.
 
 ## Table of Contents
 
@@ -56,7 +56,7 @@ The task tools complement the ordinary subagent controls:
 
 Task `owner` arguments accept the names that `list_agents` shows: `lead`, a full name such as `reviewer/checker`, or a Session id. Task results report `owner` as that name, or as the Session id when the owner has no name; `unowned: true` filters tasks without an owner, while `unowned: false` selects assigned tasks. The `owner` and `unowned` filters cannot be combined. The Team service authorizes `ownerId` Session ids and saves the full name in `ownerName` at assignment. The root may reassign to itself or any reachable continuable descendant; historical roster records grant no authority. Other agents claim ready tasks themselves. Updates enforce ownership and revision checks.
 
-`write_scopes` accepts advisory file or directory prefixes relative to the workspace root, with no absolute paths or `..` segments. Omit it or pass `[]` when creating a task with no workspace writes. For `edit`, omission keeps existing scopes and `[]` clears them.
+Pass `reads` and `writes` on creation. Each item looks like `{"kind":"path","type":"file","path":"src/index.ts"}`. Use `directory` for a subtree and empty arrays for no access. Omit an array on edit to preserve it. Set `parent_task_id` for split work. Members inspect `team_resource_list`, `team_resource_get` and `team_schedule_status`. The Lead controls dispatch using `team_schedule_start`, `team_schedule_pause`, `team_schedule_resume` and `team_schedule_finish`.
 
 ### What success and failure look like
 
@@ -85,11 +85,11 @@ The adapter is built on four commitments:
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | Plugin entry, removed-key rejection, Team policy and four per-Agent task tools |
+| [`src/index.ts`](src/index.ts) | Plugin entry, removed-key rejection, Team policy and per-Agent Team tools |
 
 ### Policy and tools
 
-One plugin registration provides a dynamic `team:policy` section and four task tools in an `AgentToolRegistry` that `ctx.tools` includes. The section and each Agent's tool set follow the Agent's root Session selection, including fork children. An unavailable root disables Team tools and guidance. Tree authority comes from `ctx.subagents.rootOf(agent)`; task owners remain Session ids in `ctx.agentTeams`. Owner arguments resolve through `ctx.subagents.resolveName()`, which grants no authority. Results replace the saved `ownerId` and `ownerName` fields with `owner: ownerName ?? ownerId`. Displaying a task or editing its content requires no descendant catalog reads. Identity, discovery, communication, and waiting belong to [subagent controls](../../subagent/tool-subagent-control/README.md) and keep that ownership when Team mode switches; enabling Team mode removes only their result report instruction. The subagent runtime delivers final results.
+One plugin registration provides a dynamic `team:policy` section and Team tools in an `AgentToolRegistry` that `ctx.tools` includes. The section and each Agent's tool set follow the Agent's root Session selection, including fork children. An unavailable root disables Team tools and guidance. Tree authority comes from `ctx.subagents.rootOf(agent)`; task owners remain Session ids in `ctx.agentTeams`. Owner arguments resolve through `ctx.subagents.resolveName()`, which grants no authority. Results replace the saved `ownerId` and `ownerName` fields with `owner: ownerName ?? ownerId`. Displaying a task or editing its content requires no descendant catalog reads. Identity, discovery, communication, and waiting belong to [subagent controls](../../subagent/tool-subagent-control/README.md) and keep that ownership when Team mode switches; enabling Team mode removes only their result report instruction. The subagent runtime delivers final results.
 
 ### Scoped registration and teardown
 
@@ -125,11 +125,11 @@ Every Team member's system prompt carries one `team:policy` section; the Lead an
 ```markdown
 Agent Teams is available in this session.
 
-The Team Lead and all teammates share the same working directory and filesystem. Edits are immediately visible to every member. Split write work into disjoint scopes, record expected write scopes on shared tasks, and use task dependencies when work must be ordered. Write-scope overlap is advisory, not a lock.
+Every member may create tasks, including while work is running. Check the board for duplicates. Declare reads and writes as workspace-relative files or directories, using [] for none. Keep writes narrow. Use blocked_by only for actual prerequisites. A parent_task_id records where the work came from and does not block execution. Reads can run together. Overlapping writes exclude other access. Before accessing new resources, edit your declarations and wait for success. On conflict use send_message to coordinate with holders. Stop safely and release before waiting in a cycle, then inform the Lead.
 
-Use the names returned by subagent, subagent_fork, or list_agents as owner when assigning or filtering shared tasks. The root can reassign tasks to itself or any continuable descendant; other agents claim ready tasks themselves. Shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. The root agent must wait for required teammates before giving the final answer.
+Lead: define the overall goal and acceptance criteria. Split substantial work into independently verifiable tasks by component, file, test, or investigation. Publish independent tasks together with team_task_create, then call team_schedule_start once with goal. Manage tasks and resources throughout the run. Check team_schedule_status for capacity, blockers and hotspots. Let ordinary writer queues drain. Only consider splitting resources listed in hotspots at the configured writeHotspotThreshold. For those, coordinate narrower scopes with holders or assign a single integrator. When slots are free and useful work remains, keep splitting and publishing ready tasks. Delegate independent reviews and tests early. Avoid broad directory writes, artificial dependencies, duplicate assignments, and busywork. The scheduler dispatches new tasks automatically. Review failures and resolve blockers. Team notices wake wait_agent when capacity or contention needs attention. Recheck the board after worker notices or a timeout. At review, verify results and call team_schedule_finish with its revision. A new task invalidates review.
 
-Task changes do not end wait_agent calls, add inbox messages, or start idle agents. Use send_message when another agent needs to act on a task.
+Workers: read your assignment with team_task_get. You should do your work and learn more about this task, If your assignment is large, consider splitting it into independently verifiable tasks and publishing them with team_task_create, with parent_task_id set to your task id. You can do this even at the delegation depth limit. Coordinate scope transfers before another worker writes. Release unused resources promptly and keep working on your own part. Do not wait for child work while holding resources it needs. Publish a dependent integration task if necessary. Report results and complete your assignment with its latest revision. Use list_agents and send_message for coordination.
 ```
 
 #### Token effect
@@ -144,11 +144,11 @@ The text is identical for the Lead and every descendant and does not change whil
 
 #### What the model sees
 
-Every member receives the same four task schemas in the [generated tool catalog](../../../docs/tool-catalog.md#deepseek-aidsh-tool-agent-team). Results are compact JSON task views or pages. Root-only reassignment is enforced at execution, not through different schemas.
+Every member receives task and resource schemas in the [generated tool catalog](../../../docs/tool-catalog.md#deepseek-aidsh-tool-agent-team). Results are compact JSON task views or pages. Root-only reassignment is enforced at execution, not through different schemas.
 
 #### Token effect
 
-The four schemas are a fixed cost per request. Tool results add compact JSON; `team_task_list` returns at most 100 tasks per page. An owner name is usually shorter than the 36-character Session id it replaces.
+The schemas are a fixed cost per request. Tool results add compact JSON; `team_task_list` returns at most 100 tasks per page. An owner name is usually shorter than the 36-character Session id it replaces.
 
 #### KV Cache effect
 

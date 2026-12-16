@@ -391,6 +391,105 @@
       }
     },
     {
+      "name": "team_resource_get",
+      "description": "Inspect a resource by its shared board id.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "team_resource_list",
+      "description": "List shared resources, current holders and pending tasks.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    {
+      "name": "team_schedule_finish",
+      "description": "Lead only: finish automatic dispatch. Finish requires the reviewed revision.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "description": "Reviewed schedule revision for finish."
+          }
+        }
+      }
+    },
+    {
+      "name": "team_schedule_pause",
+      "description": "Lead only: pause automatic dispatch. Finish requires the reviewed revision.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "description": "Reviewed schedule revision for finish."
+          }
+        }
+      }
+    },
+    {
+      "name": "team_schedule_resume",
+      "description": "Lead only: resume automatic dispatch. Finish requires the reviewed revision.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "description": "Reviewed schedule revision for finish."
+          }
+        }
+      }
+    },
+    {
+      "name": "team_schedule_start",
+      "description": "Lead only: start automatic dispatch. Finish requires the reviewed revision.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "description": "Reviewed schedule revision for finish."
+          },
+          "goal": {
+            "type": "string",
+            "description": "Overall goal and acceptance criteria."
+          }
+        }
+      }
+    },
+    {
+      "name": "team_schedule_status",
+      "description": "Inspect automatic dispatch and current tree capacity.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "description": "Reviewed schedule revision for finish."
+          }
+        }
+      }
+    },
+    {
       "name": "team_task_create",
       "description": "Create one unowned pending task on the shared Team task board.",
       "parameters": {
@@ -411,17 +510,76 @@
               "type": "string"
             }
           },
-          "write_scopes": {
+          "reads": {
             "type": "array",
-            "description": "Advisory file or directory prefixes relative to the workspace root; no absolute paths or \"..\" segments. Omit or pass [] if no workspace files will be modified.",
             "items": {
-              "type": "string"
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "path"
+                  ]
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "file",
+                    "directory"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "type",
+                "path"
+              ]
             }
+          },
+          "writes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "path"
+                  ]
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "file",
+                    "directory"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "type",
+                "path"
+              ]
+            }
+          },
+          "parent_task_id": {
+            "type": "string",
+            "description": "Optional source task. Does not imply execution order."
           }
         },
         "required": [
           "subject",
-          "description"
+          "description",
+          "reads",
+          "writes"
         ]
       }
     },
@@ -452,6 +610,8 @@
             "description": "Optional exact status filter.",
             "enum": [
               "pending",
+              "dispatching",
+              "failed",
               "in_progress",
               "completed"
             ]
@@ -522,11 +682,64 @@
               "type": "string"
             }
           },
-          "write_scopes": {
+          "reads": {
             "type": "array",
-            "description": "Replacement workspace-relative write scopes for edit. Omit to keep current scopes; [] clears them.",
             "items": {
-              "type": "string"
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "path"
+                  ]
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "file",
+                    "directory"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "type",
+                "path"
+              ]
+            }
+          },
+          "writes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "path"
+                  ]
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "file",
+                    "directory"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "type",
+                "path"
+              ]
             }
           },
           "owner": {
