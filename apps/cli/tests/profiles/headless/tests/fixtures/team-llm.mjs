@@ -2,6 +2,7 @@
 
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
+import { RepositoryScript } from './team-graph-script.mjs'
 
 let nextCall = 0
 
@@ -78,7 +79,8 @@ function researcher(messages) {
   if (sibling === undefined) throw new Error('list_agents did not expose the implementation sibling')
   if (!names.includes('team_task_create')) {
     return toolChunks([{ name: 'team_task_create', args: {
-      subject: 'Research', description: 'Collect the deterministic finding.', write_scopes: ['research'],
+      subject: 'Research', description: 'Collect the deterministic finding.',
+      reads: [], writes: [{ kind: 'path', type: 'file', path: 'research.md' }],
     } }])
   }
   if (!names.includes('team_task_update')) {
@@ -107,8 +109,8 @@ function implementer(messages, parentId) {
       return toolChunks([{ name: 'team_task_create', args: {
         subject: 'Implementation',
         description: 'Apply the deterministic finding.',
-        blocked_by: ['task-1'],
-        write_scopes: ['implementation'],
+        reads: [{ kind: 'path', type: 'file', path: 'research.md' }],
+        writes: [{ kind: 'path', type: 'file', path: 'implementation.js' }],
       } }])
     }
     if (last.includes('wait_agent') || hasNewCoordinationInput(messages)) {
@@ -200,9 +202,14 @@ class TeamFixtureAdapter extends LlmAdapter {
     const role = section('subagent:identity')
     const parentId = role?.match(/You are a subagent delegated by agent "([^"]+)"/u)?.[1]
     const task = taskContent?.filter(block => block.type === 'text').map(block => block.text).join('\n')
-    if (!workflowChild && (!tools.includes('subagent') || !tools.includes('workflow') || !tools.includes('team_task_create'))) {
-      throw new Error('Team profile is missing delegation, workflow, or task tools')
+    if (!this.repository && task === 'TEAM_GRAPH_REPOSITORY') this.repository = new RepositoryScript()
+    if (this.repository) {
+      const step = await this.repository.step(options, latestToolText(options.messages))
+      yield* step.done ? textChunks(step.value) : toolChunks([step.value])
+      return
     }
+    const missing = ['subagent', 'workflow', 'team_task_create'].filter(tool => !tools.includes(tool))
+    if (!workflowChild && missing.length) throw new Error('Missing Team profile tools: ' + missing.join(', '))
     let chunks
     if (workflowChild) chunks = textChunks('Fresh workflow child complete.')
     else if (task?.startsWith('RESEARCHER_MARK:')) chunks = researcher(options.messages)
