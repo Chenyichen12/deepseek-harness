@@ -1195,6 +1195,42 @@ describe('Team automatic dispatch', () => {
     await board.schedule(lead, 'pause')
   })
 
+  it('wakes the Lead when only its own claim remains and invalidates blocked on new work', async () => {
+    const { ctx, lead } = await setup(['hang'])
+    const board = ctx.agentTeams
+    const task = await board.createTask(lead, { subject: 'own work', description: 'own work' })
+    await board.updateTask(lead, { taskId: task.id, action: 'claim', expectedRevision: 1 })
+    await board.schedule(lead, 'start')
+    expect((await board.wait(lead, SIGNAL)).status).toBe('blocked')
+    await board.createTask(lead, { subject: 'new', description: 'new' })
+    expect(durable(lead).schedule).toMatchObject({ status: 'running' })
+    expect(durable(lead).schedule?.reason).toBeUndefined()
+    const waiting = board.wait(lead, SIGNAL)
+    await board.schedule(lead, 'pause')
+    expect((await waiting).status).toBe('paused')
+  })
+
+  it('pauses a waiting Lead on unconfirmed worker settlement and permits recovery', async () => {
+    const { ctx, lead } = await setup([textResponse('Unable to finish')])
+    const board = ctx.agentTeams
+    const task = await board.createTask(lead, { subject: 'worker', description: 'worker' })
+    const flush = ctx.sessions.flush.bind(ctx.sessions)
+    let inject = true
+    vi.spyOn(ctx.sessions, 'flush').mockImplementation(async (session) => {
+      if (session === lead.session && inject && durable(lead).tasks[0]?.status === 'failed') {
+        inject = false
+        return false
+      }
+      return flush(session)
+    })
+    await board.schedule(lead, 'start')
+    expect((await board.wait(lead, SIGNAL)).status).toBe('paused')
+    await vi.waitFor(async () => expect((await board.schedule(lead, 'status')).reason).toContain('not confirmed'))
+    await board.updateTask(lead, { taskId: task.id, action: 'delete', expectedRevision: board.getTask(lead, task.id).revision })
+    await board.schedule(lead, 'resume')
+    expect((await board.wait(lead, SIGNAL)).status).toBe('review')
+  })
+
   it('invalidates review on late work and refuses stale acceptance', async () => {
     const { ctx, lead } = await setup(['hang'])
     const board = ctx.agentTeams

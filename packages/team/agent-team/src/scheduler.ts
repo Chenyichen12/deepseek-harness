@@ -273,7 +273,10 @@ export class TeamScheduler {
         if (!selected.length) {
           const done = !this.starting.size && !this.workers.size && state.tasks.every(t => t.status === 'completed' || t.status === 'deleted')
           const blocked = !done && !this.starting.size && !this.workers.size &&
-            (!holders.length || holders.some(t => t.ownerId && !this.ctx.agents.get(t.ownerId)))
+            (!holders.length || holders.some((task) => {
+              const owner = task.ownerId && this.ctx.agents.get(task.ownerId)
+              return !owner || owner === root || owner.status === 'idle'
+            }))
           await this.report(done ? 'review' : blocked ? 'blocked' : 'running',
             blocked ? 'Inspect failed tasks, dependencies, missing owners and available capacity.' : undefined)
           if (this.active && !done && !blocked && state.tasks.some(t => t.status !== 'completed' && t.status !== 'deleted')) {
@@ -381,13 +384,19 @@ export class TeamScheduler {
         this.workers.delete(id)
         return
       }
-      await this.journal.transact(this.root.id, async () => {
-        for (const task of this.journal.state(this.root).tasks) {
-          if (task.ownerId === id && holds(task)) {
-            await this.journal.appendAndFlush(this.root, { ...task, status: 'failed', revision: task.revision + 1 })
+      try {
+        await this.journal.transact(this.root.id, async () => {
+          for (const task of this.journal.state(this.root).tasks) {
+            if (task.ownerId === id && holds(task)) {
+              await this.journal.appendAndFlush(this.root, { ...task, status: 'failed', revision: task.revision + 1 })
+            }
           }
-        }
-      })
+        })
+      } catch (error: unknown) {
+        this.workers.delete(id)
+        await this.suspend(error)
+        return
+      }
       this.workers.delete(id)
     }
     this.wake()

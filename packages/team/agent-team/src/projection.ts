@@ -227,14 +227,15 @@ function applyTask(state: TeamProjectionState, task: TeamTaskSnapshot): TeamProj
       number === Number.MAX_SAFE_INTEGER ? number : number + 1,
     )
   }
-  const schedule = state.schedule
+  const schedule = state.schedule && { ...state.schedule, revision: state.schedule.revision + 1 }
+  if (schedule?.status === 'review' || schedule?.status === 'blocked') {
+    schedule.status = 'running'
+    delete schedule.reason
+  }
   return {
     ...state,
     ...(state.waits && { waits: state.waits.filter(w => w.taskId !== task.id) }),
-    ...(schedule && { schedule: {
-      ...schedule, revision: schedule.revision + 1,
-      status: schedule.status === 'review' ? 'running' : schedule.status,
-    } }),
+    ...(schedule && { schedule }),
     enabled: state.enabled ?? true, tasks: replaceAt(state.tasks, index, task), nextTaskNumber,
   }
 }
