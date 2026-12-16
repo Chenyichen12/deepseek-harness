@@ -33,7 +33,8 @@ export function pickTask(candidates: TeamTaskSnapshot[], age: Map<TeamTaskId, nu
 
 /** One live root's dispatch loop. No activation handles are restored from checkpoints. */
 export class TeamScheduler {
-  private pressure = ''
+  private pressure = new Set<string>()
+  private readonly waiters = new Set<() => void>()
   private active = false
   private dirty = false
   private driving?: Promise<void>
@@ -55,9 +56,42 @@ export class TeamScheduler {
   constructor(private readonly ctx: Context, private readonly root: Agent, private readonly journal: TeamJournal,
     private readonly provider: string, private readonly threshold: number, private readonly writeHotspotThreshold: number) {}
 
+  /** Wait for the next decision or inbox input. Register before checking for already queued input.
+   * @param signal - cancellation from the Lead tool.
+   * @returns current schedule status and pending input flag.
+   */
+  async wait(signal: AbortSignal) {
+    const cancellation = AbortSignal.any([signal, this.lifetime.signal])
+    cancellation.throwIfAborted()
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const onAbort = () => resolve()
+    const offInbox = this.ctx.on('agent/inbox/inserted', ({ agent }) => {
+      if (agent === this.root && agent.inbox.nextStep.length) resolve()
+    })
+    this.waiters.add(resolve)
+    cancellation.addEventListener('abort', onAbort, { once: true })
+    try {
+      if (this.active && this.journal.state(this.root).schedule?.status === 'running' && !this.root.inbox.nextStep.length) {
+        await promise
+      }
+      cancellation.throwIfAborted()
+      const { status, revision } = this.status()
+      return { status, revision, inputPending: this.root.inbox.nextStep.length > 0 }
+    } finally {
+      offInbox()
+      cancellation.removeEventListener('abort', onAbort)
+      this.waiters.delete(resolve)
+    }
+  }
+
+  private signalDecision() {
+    for (const wake of this.waiters) wake()
+  }
+
   /** Stop new reservations synchronously when Team mode is disabled. */
   pause(): void {
     this.active = false
+    this.signalDecision()
   }
 
   /** Stop dispatch when the root or plugin goes away. */
@@ -96,7 +130,10 @@ export class TeamScheduler {
     root.session.append('team/schedule', { teamId: state.id, schedule })
     if (!await this.ctx.sessions.flush(root.session)) throw new TeamError('Schedule persistence unconfirmed. Inspect the board.', 'TEAM_SCHEDULE_UNCONFIRMED')
     this.ctx.logger.info('team/schedule ' + JSON.stringify({ teamId: state.id, status, running, limit, revision: schedule.revision }))
-    if (status !== 'running') this.pressure = ''
+    if (status !== 'running') {
+      this.pressure.clear()
+      this.signalDecision()
+    }
     if ((status === 'review' || status === 'blocked' || reason) && this.root.status === 'running' && old?.status !== status) {
       root.steer(createUserMessage({ source: { kind: 'team-notice', teamId: state.id }, content: [{
         type: 'text', text: 'Team schedule ' + status + '. Check team_schedule_status and review task results. ' + (reason ?? ''),
@@ -157,7 +194,7 @@ export class TeamScheduler {
   }
 
   private async suspend(error: unknown) {
-    this.active = false
+    this.pause()
     this.ctx.logger.warn('Team dispatch paused: ' + String(error))
     if (!this.lifetime.signal.aborted) {
       await this.journal.transact(this.root.id, () => this.report('paused', String(error)))
@@ -166,27 +203,38 @@ export class TeamScheduler {
   }
 
   private advise() {
-    const { available, ready, resourceBlocked, dependencyBlocked, hotspots } = this.status()
     const state = this.journal.state(this.root)
+    const { hotspots } = this.status()
     const failed = state.tasks.filter(t => t.status === 'failed').map(t => t.id)
-    const spare = available > 0 && !ready && !resourceBlocked && state.tasks.some(t => t.status === 'in_progress' || t.status === 'pending')
-    const key = spare || hotspots.length || failed.length
-      ? JSON.stringify([spare, hotspots.map(h => h.resource).sort(), failed]) : ''
-    if (this.pressure === key) return
-    this.pressure = key
+    const completed = (state.schedule?.plan ?? []).filter((phase) => {
+      const tasks = state.tasks.filter(t => t.phase === phase && t.status !== 'deleted')
+      return tasks.length && tasks.every(t => t.status === 'completed')
+    })
+    const current = new Set<string>()
+    const messages: string[] = []
+    const collect = (label: string, ids: string[]) => {
+      const added = ids.filter((id) => {
+        const key = label + id
+        current.add(key)
+        return !this.pressure.has(key)
+      })
+      if (added.length) messages.push(label + added.join(', '))
+    }
+    collect('Completed milestones: ', completed)
+    collect('Write hotspots: ', hotspots.map(h => h.resource))
+    collect('Failed tasks: ', failed)
+    this.pressure = current
+    if (!messages.length) return
     this.ctx.logger.info('team/pressure ' + JSON.stringify({
-      teamId: state.id, available, ready, resourceBlocked, dependencyBlocked, hotspots, failed,
-      writeHotspotThreshold: this.writeHotspotThreshold,
+      teamId: state.id, hotspots, failed, completed, writeHotspotThreshold: this.writeHotspotThreshold,
     }))
-    if (!key || this.root.status !== 'running') return
-    this.root.steer(createUserMessage({ source: { kind: 'team-notice', teamId: state.id }, content: [{
-      type: 'text', text: 'Team capacity available: ' + available + ', write hotspots: ' + hotspots.length +
-        ', resource waits: ' + resourceBlocked + ', failed: ' + failed.length +
-        '. Inspect team_schedule_status and team_task_list. Keep necessary ordering.' +
-        (spare ? ' Publish useful independent work.' : '') +
-        (hotspots.length ? ' Coordinate with owners to narrow reported hotspots or assign one integrator.' : '') +
-        (failed.length ? ' Review failed tasks.' : ''),
-    }] }))
+    if (this.root.status === 'running') {
+      this.root.steer(createUserMessage({ source: { kind: 'team-notice', teamId: state.id }, content: [{
+        type: 'text', text: messages.join('\n') +
+          '\nReview affected work and decide how to advance the plan. Leave unrelated workers running.',
+      }] }))
+    }
+    this.signalDecision()
   }
 
   private async drive() {
@@ -215,7 +263,9 @@ export class TeamScheduler {
             (!holders.length || holders.some(t => t.ownerId && !this.ctx.agents.get(t.ownerId)))
           await this.report(done ? 'review' : blocked ? 'blocked' : 'running',
             blocked ? 'Inspect failed tasks, dependencies, missing owners and available capacity.' : undefined)
-          if (!done && !blocked && !this.starting.size && this.active) this.advise()
+          if (this.active && !done && !blocked && state.tasks.some(t => t.status !== 'completed' && t.status !== 'deleted')) {
+            this.advise()
+          }
           return
         }
         const ownerId = idle ?? brandString<SessionId>(randomUUID())
@@ -246,7 +296,7 @@ export class TeamScheduler {
     const prompt = [{ type: 'text' as const, text: 'Execute assigned Team task ' + task.id + ': ' + task.subject +
       '. Read team_task_get before working. If this assignment is large, consider splitting it and publishing independent subtasks with ' +
       'team_task_create (parent_task_id: ' + task.id + '). Use narrow resource declarations and continue your own part. ' +
-      'Complete it with the latest revision and report the result. ' + task.description }]
+      'Record the result on completion with the latest revision. Message the Lead only for decisions. ' + task.description }]
     const signal = this.lifetime.signal
     let name: string
     try {
@@ -265,7 +315,7 @@ export class TeamScheduler {
       } else {
         const maxDepth = this.ctx.subagents.resolveMaxDepth()
         const activation = await this.ctx.subagents.startActivation({
-          provider: this.provider, parent: root, childId: ownerId, prompt, signal, delivery: 'parent',
+          provider: this.provider, parent: root, childId: ownerId, prompt, signal, delivery: 'caller',
           label: task.subject, ...(maxDepth === undefined ? {} : { maxDepth }),
         })
         name = activation.name

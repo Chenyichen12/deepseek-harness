@@ -239,6 +239,23 @@ export class TeamService extends TypertRemoteService {
     return resources(state.tasks, state.waits)
   }
 
+  /** Wait for a decision event or new Lead input without polling.
+   * @param caller - live Team Lead.
+   * @param signal - cancellation of the waiting tool call.
+   * @returns current schedule status and whether new input awaits the Lead.
+   */
+  async wait(caller: Agent, signal: AbortSignal): Promise<{
+    status: TeamSchedule['status']
+    revision: number
+    inputPending: boolean
+  }> {
+    if (!this.isEnabled(caller)) throw new TeamError('Enable Agent Teams first', 'TEAM_DISABLED')
+    if (this.ctx.subagents.rootOf(caller) !== caller) throw new TeamError('Only the Lead can wait for decisions', 'TEAM_LEAD_REQUIRED')
+    const scheduler = this.schedulers.get(caller)
+    if (!scheduler) throw new TeamError('Start dispatch before waiting', 'TEAM_TASK_BLOCKED')
+    return scheduler.wait(signal)
+  }
+
   /** Inspect the scheduler or change admission as Lead.
    * @param caller - current Team member.
    * @param action - operation on this root.

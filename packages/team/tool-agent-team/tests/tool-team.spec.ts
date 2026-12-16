@@ -41,7 +41,7 @@ function runtimeContextText(request: GenerateOptions) {
 }
 
 const SIGNAL = new AbortController().signal
-const controls = ['team_schedule_finish', 'team_schedule_pause', 'team_schedule_resume', 'team_schedule_start']
+const controls = ['team_schedule_finish', 'team_schedule_pause', 'team_schedule_resume', 'team_schedule_start', 'team_schedule_wait']
 const TEAM_TOOLS = [
   'team_resource_get',
   'team_resource_list',
@@ -268,10 +268,10 @@ describe('dsh-tool-team', () => {
     const leadPrompt = renderPrompt(leadAssembly)
     expect(leadPrompt).toContain('Agent Teams is available in this session')
     expect(leadPrompt).toContain('team_schedule_start')
-    expect(leadPrompt).toContain('keep splitting and publishing ready tasks')
-    expect(leadPrompt).toContain('You should do your work and learn more about this task, If your assignment is large, consider splitting it')
+    expect(leadPrompt).toContain('Do not poll workers or the board')
+    expect(leadPrompt).toContain('Publish independent discoveries early')
     expect(leadPrompt).toContain('even at the delegation depth limit')
-    expect(leadPrompt).toContain('Team notices wake wait_agent')
+    expect(leadPrompt).toContain('call team_schedule_wait alone')
     expect(renderContextSnapshot(leadAssembly)).toContain(leadIdentity(lead))
     expect((await ctx.systemPrompt.assemble()).contexts.some(context => context.name === 'team:identity')).toBe(false)
     expect(leadAssembly.tools.map(schema => schema.name)).not.toContain('spawn_teammate')

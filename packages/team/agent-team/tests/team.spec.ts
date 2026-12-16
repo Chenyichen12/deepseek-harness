@@ -933,6 +933,56 @@ describe('Task-board persistence', () => {
 
 
 describe('Team automatic dispatch', () => {
+  it('waits through worker progress and wakes once when a milestone completes', async () => {
+    const { ctx, lead } = await setup(['hang', 'hang', 'hang'])
+    const board = ctx.agentTeams
+    const tasks = await Promise.all(['a', 'b', 'c'].map(subject => board.createTask(lead, {
+      subject, description: subject, phase: subject === 'c' ? 'delivery' : 'design', reads: [], writes: [],
+    })))
+    await expect(board.schedule(lead, 'start', undefined, 'Ship', ['design', ' design ']))
+      .rejects.toMatchObject({ code: 'TEAM_INVALID_ARGUMENT' })
+    await board.schedule(lead, 'start', undefined, 'Ship', ['design', 'delivery'])
+    await vi.waitFor(() => expect(board.listTasks(lead).every(t => t.status === 'in_progress')).toBe(true))
+    const child = await waitRunning(ctx, board.getTask(lead, tasks[0]!.id).ownerId!)
+    expect(ctx.subagents.namesOf(child).self).toBe(board.getTask(lead, tasks[0]!.id).ownerName)
+    expect(ctx.subagents.namesOf(child).self).toMatch(/^agent-\d+$/u)
+    await expect(board.wait(child, SIGNAL)).rejects.toMatchObject({ code: 'TEAM_LEAD_REQUIRED' })
+    const decision = vi.fn()
+    const waiting = board.wait(lead, SIGNAL).then(decision)
+    await board.updateTask(child, { taskId: tasks[0]!.id, expectedRevision: 3, action: 'complete' })
+    await board.schedule(lead, 'resume', undefined, undefined, ['design', 'delivery', 'acceptance'])
+    expect(decision).not.toHaveBeenCalled()
+    await board.updateTask(lead, { taskId: tasks[1]!.id, expectedRevision: 3, action: 'complete' })
+    await waiting
+    expect(decision).toHaveBeenCalledOnce()
+    expect((await board.schedule(lead, 'status')).plan).toEqual(['design', 'delivery', 'acceptance'])
+    const paused = board.wait(lead, SIGNAL)
+    await board.schedule(lead, 'pause')
+    expect((await paused).status).toBe('paused')
+  })
+
+  it('releases decision waits on cancellation, incoming input and disable', async () => {
+    const { ctx, lead } = await setup(['hang'])
+    const board = ctx.agentTeams
+    await expect(board.wait(lead, SIGNAL)).rejects.toMatchObject({ code: 'TEAM_TASK_BLOCKED' })
+    await board.createTask(lead, { subject: 'a', description: 'a', reads: [], writes: [] })
+    await board.schedule(lead, 'start')
+    const controller = new AbortController()
+    const waiting = board.wait(lead, controller.signal)
+    controller.abort(new Error('stop waiting'))
+    await expect(waiting).rejects.toThrow('stop waiting')
+    const disabled = board.wait(lead, SIGNAL)
+    await board.setEnabled(lead, false)
+    expect((await disabled).status).toBe('paused')
+    await board.setEnabled(lead, true)
+    await board.schedule(lead, 'resume')
+    const interrupted = board.wait(lead, SIGNAL)
+    lead.inject(createUserMessage({ content: content('change direction'), source: { kind: 'user' } }))
+    expect((await interrupted).inputPending).toBe(true)
+    expect((await board.wait(lead, SIGNAL)).inputPending).toBe(true)
+    await board.schedule(lead, 'pause')
+  })
+
   it('counts five distinct unfinished writers and clears the hotspot immediately on completion', async () => {
     const { ctx, lead } = await setup([])
     const board = ctx.agentTeams
@@ -1088,12 +1138,14 @@ describe('Team automatic dispatch', () => {
   })
 
   it('keeps the reservation when a worker exits without completing until it has stopped', async () => {
-    const { ctx, lead } = await setup([textResponse('Unable to finish')])
+    const { ctx, lead, adapter } = await setup([textResponse('Unable to finish')])
     const task = await ctx.agentTeams.createTask(lead, { subject: 'Worker', description: 'run', writeScopes: ['src'] })
     await ctx.agentTeams.schedule(lead, 'start')
     await vi.waitFor(() => expect(ctx.agentTeams.getTask(lead, task.id).status).toBe('failed'))
     expect(ctx.agentTeams.listResources(lead)[0]?.writers).toEqual([])
     await vi.waitFor(async () => expect((await ctx.agentTeams.schedule(lead, 'status')).status).toBe('blocked'))
+    expect(adapter.requests.map(request => request.sessionId)).not.toContain(lead.id)
+    expect(lead.inbox.nextStep).toHaveLength(0)
   })
 
   it('matches directory holds against child files without blocking sibling paths', async () => {
