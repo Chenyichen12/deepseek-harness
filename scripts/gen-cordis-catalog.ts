@@ -1077,6 +1077,8 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   SegmentRequest: 'read-aloud.md',
   VoiceSelection: 'read-aloud.md',
   CreateTeamTaskRequest: 'agent-team.md',
+  TeamAccessRequest: 'agent-team.md',
+  TeamAccessLease: 'agent-team.md',
   TeamId: 'agent-team.md',
   TeamDiagnostics: 'agent-team.md',
   TeamGraphPlan: 'agent-team.md',

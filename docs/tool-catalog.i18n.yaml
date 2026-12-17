@@ -9,8 +9,8 @@
   en: 066f9812e4654a0e
   zh: 856d14e1884d4efe
 /tool-schema-catalog/tool-package-map:
-  en: da87672b363ca062
-  zh: 83bb9d81a9a3ded6
+  en: 26df8ac75a3fcb69
+  zh: 7ea53f072d6d9f57
 /tool-schema-catalog/deepseek-ai-dsh-im:
   en: 707c35f0d3451baa
   zh: 707c35f0d3451baa
@@ -351,8 +351,8 @@
   en: ae2485684154e186
   zh: 24f6d9f0b89523f6
 /tool-schema-catalog/deepseek-ai-dsh-tool-agent-team/team-resource-get:
-  en: 9e3a0cc3be7a009d
-  zh: 8a1c835dd018f708
+  en: 7335dff0c85f9eda
+  zh: 3ce6f27b8f08f695
 /tool-schema-catalog/deepseek-ai-dsh-tool-agent-team/team-resource-list:
   en: 815a2bee1bdc2136
   zh: 5a8fcd3f26332066
@@ -384,8 +384,8 @@
   en: 8001eda7e9ff6a25
   zh: 2414761029f21404
 /tool-schema-catalog/deepseek-ai-dsh-tool-agent-team/team-task-update:
-  en: 7f2f6a61c85e7aab
-  zh: b9e8cb7e358b6626
+  en: 83a6c47b80d8176a
+  zh: 8d9c92d348441848
 /tool-schema-catalog/deepseek-ai-dsh-tool-todo:
   en: dea62d26fb18ff68
   zh: dea62d26fb18ff68

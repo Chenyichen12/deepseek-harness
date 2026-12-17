@@ -74,7 +74,9 @@ kind: "package-reference"
 
 成员可认领任务开始工作、完成任务、释放任务或重新打开任务。根 agent 可将任务重新分配给自身或任意可达的可继续执行后代。其他成员自行认领任务。所有变更均采用比较并交换，过期更新无法覆盖较新的工作。
 
-文件和目录使用工作区相对路径。多个任务可以同时读取，写入与重叠的读取和写入互斥。领取、派发及修改资源都在根会话事务中检查。修改冲突保留原占用和版本，使用 `send_message` 联系持有者后重试。工具不拦截底层文件操作。
+文件和目录使用工作区相对路径。多个任务可以同时读取，写入与范围重叠的读写互斥，目录覆盖其下的文件和目录。领取、派发及修改资源时，在同一笔 Lead 事务中检查完整声明。冲突时保留原授权和任务修订号。
+
+本地文件工具在访问内容前申请缺少的权限。发生冲突时，Worker 保留任务和已有授权，归还执行槽，等待看板变化。重新获得执行槽并复核授权后，继续同一次调用。取消等待会撤回申请。出现 `resource_cycle` 时，Lead 可以释放挂起的任务并重新规划。原调用会在访问文件前失败。
 
 Lead 可以在启动或恢复调度时通过 `plan` 设置有序且互不重复的里程碑。任务的 `phase` 可以是完整条目或冒号前的唯一名称，拆分任务默认继承来源任务的阶段。阶段不限制并行。
 
@@ -128,8 +130,14 @@ export function apply(ctx: Context) {
 | 两个读取 | 可以并行。 |
 | 默认读取和计划写入 | 先写后读。产出任务失败时，消费任务继续等待处理。 |
 | 标记 `"version":"current"` 的读取和待执行写入 | 先读后写。只约束顺序，不复制文件内容。 |
+| 读取指定 `"producer":"task-1"` 的产物 | 生产任务释放授权后，读取它最后一次确认的产物。后续写者等待该读者。 |
+| 读取指定 `"version":1` 的产物 | 等待版本 1，在其他写者覆盖前读取。零表示初始工作区。 |
 | 两个待执行写入 | 先满足前置条件，独立写任务中优先选择与其他写入重叠较少的任务，再按任务板顺序执行。 |
 | 新声明与已占用资源冲突 | 占用者保留权限，直到变更或释放。 |
+
+`team/resource-write` 按顺序记录已确认的文件变更。写入、删除以及移动涉及的源和目标各自递增版本，同时递增每个具名上级目录的版本。调用部分失败时只记录已成功的变更。声明或完成任务本身不产生版本。`team_resource_get` 返回 `version`、`lastWriterTaskId`，第二次变更起还会返回 `previousWriterTaskId`。两个 ID 可以指向同一任务。即使任务已释放资源，`team_task_get` 仍列出该任务每项资源的最新 `products`。
+
+每个读取声明最多指定一个选择器。同一任务持有写权限期间可能多次修改文件，其他任务不能读取其中间内容。产物缺失、被删除或被覆盖时，`versionIssues` 说明无法授权的原因。可以修改输入或安排重新生成。图保存版本元数据，工作区保存当前内容。
 
 ```mermaid
 flowchart LR
@@ -149,7 +157,7 @@ flowchart LR
 
 需要决策时用 `team_graph` 查看依赖。边从前置任务指向依赖它的任务。`unlocks` 表示只差这个前置条件的待执行任务数。相同的环标识表示这些任务需要调整，其他任务仍可继续。用 `team_graph_plan` 预演变更，比较就绪任务数和环成员。预演运行中的任务时，默认假设执行者已让出任务。在单项变更中指定 `keep_running: true` 可以预演执行者缩小现有占用后继续工作。只有 Lead 可以应用修改，且仅能改待执行任务。系统在首次写入前校验全部预期版本，调度器不会在变更之间派工。每个任务单独记入日志，保存未确认时请重读所有受影响任务。
 
-离线分析时，从 `@deepseek-ai/dsh-agent-team` 导入 [`TaskResourceGraph`](src/graph/index.ts)，用规范化后的任务板快照构造 `new TaskResourceGraph({ tasks, waits }, writeHotspotThreshold)`。`inspect({})` 查看当前顺序，`preview(replacements)` 比较不同任务版本，无需启动 Session。图按文件和上级目录建立索引，同一范围的写任务串成一条链。大量不同的产出任务和消费任务仍可能产生密集的边，查询结果按页返回。在竞争情况和写任务等待轮数相同时，调度器优先派发能解除更多阻塞的就绪任务。
+离线分析时，从 `@deepseek-ai/dsh-agent-team` 导入 [`TaskResourceGraph`](src/graph/index.ts)，用规范化后的任务板快照构造 `new TaskResourceGraph({ tasks, waits, products }, writeHotspotThreshold)`。`inspect({})` 查看当前顺序，`preview(replacements)` 比较不同任务版本，无需启动 Session。图按文件和上级目录建立索引，同一范围的写任务串成一条链。大量不同的产出任务和消费任务仍可能产生密集的边，查询结果按页返回。在竞争情况和写任务等待轮数相同时，调度器优先派发能解除更多阻塞的就绪任务。
 
 ### 处理长时间占用的资源
 
@@ -161,7 +169,7 @@ flowchart LR
 
 例如，Worker 已写完 `shared.js`，还要写 `tail.js`。Lead 可以预演只保留 `tail.js`，查看 `gainedReady`。若产出已稳定，就请持有者通过 `edit` 释放 `shared.js`。如果还要修改这个文件，就保留占用。
 
-对运行中的 Worker，`retryableEdits` 列出最后一个资源阻塞将消失的任务，`reblockedEdits` 列出申请会再次受阻的任务。预演按提议的资源占用逐项评估申请。多个 Worker 可能申请写入同一文件，每个 Worker 都要在资源释放后重新提交 `edit` 并等待批准。
+对运行中的 Worker，`retryableEdits` 列出最后一个阻塞条件将消失的任务 ID，`reblockedEdits` 列出会再次受阻的申请。挂起的调用会自动重试，选择立即返回冲突的调用需要再次执行 `edit`。每次重试都检查最新授权。
 
 离线分析时，在任务板每次更新和返回的等待时间到期时调用 `ResourceHoldTracker.update(graph.index, now)`。时间参数使用单调递增的整数毫秒。`inspect` 只读取当前指标，不会将提醒标为已发送。
 
@@ -205,6 +213,8 @@ flowchart LR
 | [`src/index.ts`](src/index.ts) | 插件入口、配置校验和任务服务注册 |
 | [`src/lead/`](src/lead/) | 事件触发规则、FIFO 交付和处理策略 |
 | [`src/graph/holds.ts`](src/graph/holds.ts) | 资源等待指标与下一次提醒时间 |
+| [`src/graph/products.ts`](src/graph/products.ts) | 版本分配、写入者查询与输入选择 |
+| [`src/access.ts`](src/access.ts) | 文件访问申请、挂起、恢复与产物发布 |
 | [`src/task-board.ts`](src/task-board.ts) | 任务 CAS 命令、DAG 校验与派生视图 |
 | [`src/journal.ts`](src/journal.ts) | 串行化的 Lead 日志事务与提交通知 |
 | [`src/projection.ts`](src/projection.ts) | 回放保存的模式与任务记录，发布 `agentTeam` 客户端视图 |
@@ -232,7 +242,7 @@ Team 在激活前要求 `sessionPersistence` 可用。`Service.init` 等待 `age
 
 任务修改在向当前在线根 Session 追加 `team/task` 前响应取消，随后等待刷盘完成。取消不能撤回已追加的记录。刷盘失败或没有监听器参与时，以 `TEAM_TASK_PERSISTENCE_UNCONFIRMED` 报告任务 id 和修订号：任务已可见，但持久性未知。重试前先读取该任务。任务记录仅保留在日志中。不重写已提交任务或历史载荷代次。
 
-投影忽略历史名册与邮箱记录，不校验或保留其载荷。第 10 版投影保存调度与资源变更时间线、任务、资源申请、调度报告、模式选择和恢复元数据。不兼容的投影检查点从未改写的 Session 日志重建；参见[升级指南](../../../docs/upgrade-guide/v0.2.1-rc.3/team-projection/guide.zh.md)。
+第 11 版投影检查点保存各任务每项资源的最新产物、待处理申请、任务修订、调度活动和恢复元数据。旧检查点从 Lead 的 Session 日志重建，忽略历史名册和邮箱记录。详见[兼容性记录](../../../docs/persistence-changes/2026-12-17-team-products.zh.md)。
 
 ### Dispose
 
@@ -286,7 +296,7 @@ Team 在激活前要求 `sessionPersistence` 可用。`Service.init` 等待 `age
 
 - **全量视图广播** — 每次任务变更向已连接浏览器发送完整的未删除任务板。
 - **单进程** — 成员可观察共享文件系统编辑；此包不提供 worktree、远程成员、合并或文件系统锁。
-- **文件系统访问**——Bash、formatter、代码生成器与直接外部写入可以绕过文件版本检查；Lead 必须协调 owner 并检查最终 diff。
+- **文件访问** — 本地文件和搜索工具通过 [Team 工具插件](../tool-agent-team/README.zh.md) 接入。其他集成需先调用 `beginAccess`，即使失败也要用 `finish` 结算。Shell 命令、生成器、外部编辑和远程主机不经过这些检查，也不会自动记录版本。
 - **任务更新不会恢复成员** — 需要成员继续工作时发送明确消息。
 
 - **通信限定在一棵树内**——成员不能向无关 Team 发消息；只有祖先能中断后代。

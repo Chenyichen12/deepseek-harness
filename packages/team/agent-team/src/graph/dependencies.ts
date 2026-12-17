@@ -2,9 +2,12 @@
 import { TeamError } from '../error.ts'
 import { contains, holds, overlaps, ResourceIndex, resourceId, ScopeIndex, targets } from '../resources.ts'
 import type {
-  TeamConflict, TeamGraphEdge, TeamResource, TeamResourceRead, TeamResourceWait, TeamTaskId, TeamTaskSnapshot,
+  TeamConflict, TeamGraphEdge, TeamProduct, TeamResource, TeamResourceRead, TeamResourceWait, TeamTaskId,
+  TeamTaskSnapshot, TeamVersionIssue,
 } from '../types.ts'
 import { TaskOrder } from './order.ts'
+import { ProductIndex } from './products.ts'
+import { covers, sameInput } from './narrow.ts'
 
 interface Link {
   edge: TeamGraphEdge
@@ -36,15 +39,22 @@ export class DependencyIndex extends TaskOrder {
   readonly eligible: TeamTaskSnapshot[]
   /** Only assignments that have acquired grants. */
   readonly holders: ResourceIndex
+  /** Version and writer lookup for the same revision as the dependency edges. */
+  readonly products: ProductIndex
   private readonly planned: ResourceIndex
+  private readonly waitingReads = new ScopeIndex<{ task: TeamTaskSnapshot; read: TeamResourceRead }>()
   private readonly resourcePredecessors = new Map<TeamTaskId, Set<TeamTaskId>>()
+  private readonly unavailable = new Map<TeamTaskId, TeamVersionIssue[]>()
 
   /**
    * @param tasks - committed task revisions in creation order.
    * @param waits - most recent denied declarations, still separate from the granted sets.
+   * @param products - most recent writes per task and resource, empty on an unmodified board.
    */
-  constructor(tasks: readonly TeamTaskSnapshot[], waits: readonly TeamResourceWait[] = []) {
+  constructor(tasks: readonly TeamTaskSnapshot[], waits: readonly TeamResourceWait[] = [], products: readonly TeamProduct[] = []) {
     super()
+    this.products = new ProductIndex(products)
+    const future: { task: TeamTaskSnapshot; read: TeamResourceRead; writers: TeamTaskSnapshot[] }[] = []
     const pending = tasks.filter(task => task.status === 'pending')
     const live = tasks.filter(task => task.status !== 'completed' && task.status !== 'deleted')
     this.holders = new ResourceIndex(live.filter(holds))
@@ -59,12 +69,24 @@ export class DependencyIndex extends TaskOrder {
       }
       for (const b of this.blockers(task)) this.block(task, b, 'hold')
       for (const read of targets(task).reads) {
-        for (const writer of this.planned.overlapping(read, 'write')) {
-          if (writer.id === task.id) continue
+        const writers = this.planned.overlapping(read, 'write').filter(writer => writer.id !== task.id)
+        const selection = this.select(task, read, writers)
+        if (typeof selection === 'object' && 'reason' in selection) {
+          const issues = this.unavailable.get(task.id) ?? []
+          issues.push(selection)
+          this.unavailable.set(task.id, issues)
+          continue
+        }
+        if (selection === 'future') {
+          if (writers.length && !this.holders.overlapping(read, 'write').length) future.push({ task, read, writers })
+          continue
+        }
+        for (const writer of writers) {
+          if (typeof selection === 'object' && writer.id !== selection.producer) continue
           for (const write of targets(writer).writes) {
             if (!overlaps(write, read)) continue
             const scope = intersection(read, write)
-            if (read.version === 'current') {
+            if (selection === 'current') {
               if (writer.status === 'pending') this.link(task.id, writer.id, 'current', scope, 'read', 'write')
             } else {
               this.link(writer.id, task.id, 'produce', scope, 'write', 'read')
@@ -74,15 +96,45 @@ export class DependencyIndex extends TaskOrder {
       }
     }
     for (const wait of waits) {
+      if (!wait.suspended) continue
       const task = this.byId.get(wait.taskId)
       if (task?.status !== 'in_progress' || task.revision !== wait.revision) continue
-      for (const b of this.blockers({ ...task, ...wait }, task)) this.block(task, b, 'request')
+      for (const read of wait.reads) {
+        if (read.version === undefined && read.producer === undefined) continue
+        if (targets(task).reads.some(existing => sameInput(existing, read))) continue
+        const writers = this.planned.overlapping(read, 'write')
+        if (this.select(task, read, writers) !== 'current') continue
+        // Protect a newly available version while its suspended consumer reacquires a slot.
+        this.waitingReads.add(read, task.id, { task, read })
+        for (const writer of writers) {
+          if (writer.status === 'pending') this.link(task.id, writer.id, 'current', read, 'read', 'write')
+        }
+      }
+    }
+    for (const wait of waits) {
+      const task = this.byId.get(wait.taskId)
+      if (task?.status !== 'in_progress' || task.revision !== wait.revision) continue
+      const proposal = { ...task, ...wait }
+      const issues = this.missingProducts(proposal, task)
+      if (issues.length) this.unavailable.set(task.id, issues)
+      for (const b of this.blockers(proposal, task)) this.block(task, b, 'request')
     }
     // A chain per scope suffices for write exclusion. Sibling files keep independent chains.
     const frontier = new ScopeIndex<{ id: TeamTaskId; scope: TeamResource }>()
     const order = live.map(task => ({ id: task.id, pressure: this.planned.writePressure(task) }))
       .sort((a, b) => a.pressure - b.pressure)
-    for (const id of this.writerOrder(order.map(item => item.id))) {
+    const ids = order.map(item => item.id)
+    if (future.length) {
+      // A file can change several times in one task. Wait for the next writer, then resolve again.
+      const rank = new Map(this.writerOrder(ids).map((id, position) => [id, position]))
+      const waiting = new Set(future.map(item => item.task.id))
+      for (const { task, read, writers } of future) {
+        const [first] = writers.sort((a, b) => Number(waiting.has(a.id)) - Number(waiting.has(b.id)) ||
+          (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity))
+        if (first) this.link(first.id, task.id, 'produce', read, 'write', 'read')
+      }
+    }
+    for (const id of this.writerOrder(ids)) {
       const task = this.task(id)
       if (task.status !== 'pending') continue
       const { writes } = targets(task)
@@ -96,6 +148,40 @@ export class DependencyIndex extends TaskOrder {
       for (const scope of writes) frontier.add(scope, scope.type + ':' + resourceId(scope), { id, scope })
     }
     this.eligible = pending.filter(task => !this.blockerCount(task.id))
+  }
+
+  private select(task: TeamTaskSnapshot, read: TeamResourceRead, writers: TeamTaskSnapshot[]) {
+    if (read.producer === undefined && read.version === undefined) return 'latest' as const
+    const candidates = [...writers, ...this.holders.overlapping(read, 'write')]
+    return this.products.resolve(read, candidates.filter(writer => writer.id !== task.id).map(writer => writer.id))
+  }
+
+  /** Check new selectors before granting a running task's edit.
+   * @param task - proposed access on a running assignment.
+   * @param current - previous grant, if any. An input already consumed by its writer stays valid for this grant.
+   * @returns unmet exact versions that no outstanding writer can provide.
+   */
+  missingProducts(task: TeamTaskSnapshot, current?: TeamTaskSnapshot): TeamVersionIssue[] {
+    const issues: TeamVersionIssue[] = []
+    for (const read of targets(task).reads) {
+      if (read.producer === undefined && typeof read.version !== 'number') continue
+      if (current && targets(current).reads.some(r => sameInput(r, read))) continue
+      const result = this.select(task, read, this.planned.overlapping(read, 'write'))
+      if (typeof result === 'object' && 'reason' in result) issues.push(result)
+    }
+    return issues
+  }
+
+  /** Explain why a reader cannot consume its selected input.
+   * @param id - pending reader.
+   * @returns detached diagnostics for products missing from this checkout.
+   */
+  versionIssues(id: TeamTaskId): TeamVersionIssue[] {
+    return (this.unavailable.get(id) ?? []).map(issue => ({ ...issue }))
+  }
+
+  override blockerCount(id: TeamTaskId): number {
+    return super.blockerCount(id) + (this.unavailable.get(id)?.length ?? 0)
   }
 
   /** Resolve a task from this revision.
@@ -138,17 +224,28 @@ export class DependencyIndex extends TaskOrder {
             }
           }
         }
-        if (!old || old.writes.some(w => contains(w, requested))) continue
+        if (!old) continue
+        if (requested.producer === undefined && typeof requested.version !== 'number' && old.writes.some(w => covers(w, requested))) continue
         if (toAccess === 'read') {
-          if (requested.version === 'current' || old.reads.some(r => r.version === requested.version && contains(r, requested))) continue
-          for (const task of this.planned.overlapping(requested, 'write')) {
+          if (old.reads.some(r => sameInput(r, requested))) continue
+          const writers = this.planned.overlapping(requested, 'write')
+          const selection = this.select(proposal, requested, writers)
+          if (selection === 'current') continue
+          for (const task of writers) {
+            if (typeof selection === 'object' && (!('producer' in selection) || selection.producer !== task.id)) continue
             for (const held of targets(task).writes) {
               if (overlaps(held, requested)) yield { task, requested, held, fromAccess: 'write', toAccess }
             }
           }
         } else {
+          const pins = new Set<{ task: TeamTaskSnapshot; read: TeamResourceRead }>()
+          this.waitingReads.collect(requested, pins)
+          for (const { task, read } of pins) {
+            if (task.id !== proposal.id) yield { task, requested, held: read, fromAccess: 'read', toAccess }
+          }
           for (const task of this.planned.overlapping(requested, 'read')) {
-            const held = targets(task).reads.find(r => r.version === 'current' && overlaps(r, requested))
+            const held = targets(task).reads.find(r => overlaps(r, requested) &&
+              this.select(task, r, this.planned.overlapping(r, 'write')) === 'current')
             if (held && task.status === 'pending') yield { task, requested, held, fromAccess: 'read', toAccess }
           }
         }

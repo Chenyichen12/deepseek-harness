@@ -48,7 +48,7 @@ This table connects model-visible tool names to the plugin package and service s
 | `@deepseek-ai/dsh-tool-subagent` | `list_subagent_models`, `subagent` | `ctx.tools`, `ctx.subagents`, `ctx.systemPrompt`, `ctx.sessionProjections`, `ctx.llm for model discovery and selected-route validation` | `tool/call`, `tool/result`, `child session events through the chosen provider` | `subagent`, `subagent_fork` | The load-time `toolName` selects the delegation name (default `subagent`); `modelSelection` adds optional route fields. `modelDiscovery` defaults off and registers shared discovery on one instance per scope. Web and Desktop presets enable spawn discovery and route fields and leave `subagent_fork` route fields disabled. The Host settings service records authorization for each new top-level Session; child Sessions inherit it. Without a recorded policy, discovery and explicit selection permit only the current parent route. Every delegation returns the child's name promptly; local children accept follow-ups, while external backends report their single execution automatically. |
 | `@deepseek-ai/dsh-tool-subagent-control` | `interrupt_agent`, `list_agents`, `send_message`, `wait_agent` | `ctx.tools`, `ctx.subagents`, `ctx.agents` | `tool/call`, `tool/result`, `child session events through ctx.subagents` | - | The shared control tools discover and contact agents in the subagent tree, interrupt owned descendants, and wait for input in the caller’s inbox. Provider-bound `tool-subagent` instances supply delegation tools. |
 | `@deepseek-ai/dsh-tool-jobs` | `job_kill`, `job_list`, `job_output` | `ctx.tools`, `ctx.jobs`, `ctx.systemPrompt` | `tool/call`, `tool/result`, `user/message via agent.inject() for background completion notices` | - | The kind-agnostic background-job controller: background bash commands and PTY sends are read, listed, and killed through the same three tools. Loading the plugin attaches the controller that arms producers' `ctx.jobs.start()`. |
-| `@deepseek-ai/dsh-tool-agent-team` | `team_graph`, `team_graph_plan`, `team_resource_get`, `team_resource_list`, `team_schedule_finish`, `team_schedule_pause`, `team_schedule_resume`, `team_schedule_start`, `team_schedule_status`, `team_schedule_wait`, `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update` | `ctx.tools`, `ctx.systemPrompt`, `ctx.agentTeams`, `ctx.subagents`, `an exact live Team member Agent` | `tool/call`, `team/task`, `team/schedule`, `team/resource-wait`, `tool/result` | - | Task, resource and scheduling tools share the subagent tree’s root Session. Enabling Team mode on the root Session adds task-board guidance alongside standard subagent delegation and control tools. Standard subagent controls provide required identity independently of Team mode; their result report instruction appears only while Team mode is off. |
+| `@deepseek-ai/dsh-tool-agent-team` | `team_graph`, `team_graph_plan`, `team_resource_get`, `team_resource_list`, `team_schedule_finish`, `team_schedule_pause`, `team_schedule_resume`, `team_schedule_start`, `team_schedule_status`, `team_schedule_wait`, `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update` | `ctx.tools`, `ctx.systemPrompt`, `ctx.agentTeams`, `ctx.subagents`, `an exact live Team member Agent` | `tool/call`, `team/task`, `team/schedule`, `team/resource-wait`, `team/resource-write`, `tool/result` | - | Task, resource and scheduling tools share the subagent tree’s root Session. Enabling Team mode on the root Session adds task-board guidance alongside standard subagent delegation and control tools. Standard subagent controls provide required identity independently of Team mode; their result report instruction appears only while Team mode is off. |
 | `@deepseek-ai/dsh-tool-todo` | `todo_write` | `ctx.tools`, `owning Agent session` | `tool/call`, `todo/write`, `tool/result` | - | todo_write is session-owned state; UIs render the latest todo/write event as a checklist. `allowParallelInProgress` is required with no default, so the catalog states its choice: `true`, whose description invites several `in_progress` items. A deployment choosing `false` receives the same tool with a description asking for exactly one active task. |
 | `@deepseek-ai/dsh-experimental-tool-worktree` | `enter_worktree`, `exit_worktree` | `ctx.tools`, `ctx.worktrees`, `a calling Agent` | `tool/call`, `Git branch and checkout`, `workspace-root/change`, `tool/result` | - | Enabled through the Change requests & worktrees bundle on Web and Desktop; other profiles can select the standalone bundle. `enter_worktree` moves the Session into the worktree a name selects in the pool of the checkout it works in, creating a new branch and checkout from a pinned local commit under existing write permissions when none has that name. `exit_worktree` returns the Session to the checkout it came from; the branch and checkout remain. |
 | `@deepseek-ai/dsh-tool-workflow` | `workflow` | `ctx.tools`, `ctx.workflowEngine`, `ctx.systemPrompt`, `a calling Agent (exec.agent parents the script children)` | `tool/call`, `tool/result` | - | - |
@@ -2832,11 +2832,20 @@ Preview a graph rewrite. Compare readiness and cycles. Only the Lead can apply a
                   "type": "string"
                 },
                 "version": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "const": "current"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "description": "Exact resource version (0 for the initial state), or current to read before pending writes. Omit for planned output."
+                },
+                "producer": {
                   "type": "string",
-                  "description": "Read before pending writes. Omit to consume planned output.",
-                  "enum": [
-                    "current"
-                  ]
+                  "description": "Task id whose output to read before another task replaces it. Omit version when set."
                 }
               },
               "required": [
@@ -2905,7 +2914,7 @@ Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-age
 
 ### `team_resource_get`
 
-Inspect a resource by its shared board id.
+Inspect a resource by board id, including version, last and previous writer task ids, holders and pending requests.
 
 ```json
 {
@@ -3114,11 +3123,20 @@ Publish a pending task immediately. Call once per independent deliverable, even 
             "type": "string"
           },
           "version": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "current"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "description": "Exact resource version (0 for the initial state), or current to read before pending writes. Omit for planned output."
+          },
+          "producer": {
             "type": "string",
-            "description": "Read before pending writes. Omit to consume planned output.",
-            "enum": [
-              "current"
-            ]
+            "description": "Task id whose output to read before another task replaces it. Omit version when set."
           }
         },
         "required": [
@@ -3242,7 +3260,7 @@ Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-age
 
 ### `team_task_update`
 
-Update a task using its latest revision. While a worker runs, only that worker can change its grants or give up its task. Redirect explicit dependents before deleting pending work. Resource edges follow reads and writes.
+Edit using the latest task revision. Replace changed lists, omit unchanged ones and use [] to clear. Workers control active grants. The Lead can release a suspended assignment to resolve a cycle. Redirect explicit dependents before deleting work.
 
 ```json
 {
@@ -3318,11 +3336,20 @@ Update a task using its latest revision. While a worker runs, only that worker c
             "type": "string"
           },
           "version": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "current"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "description": "Exact resource version (0 for the initial state), or current to read before pending writes. Omit for planned output."
+          },
+          "producer": {
             "type": "string",
-            "description": "Read before pending writes. Omit to consume planned output.",
-            "enum": [
-              "current"
-            ]
+            "description": "Task id whose output to read before another task replaces it. Omit version when set."
           }
         },
         "required": [
@@ -3361,6 +3388,10 @@ Update a task using its latest revision. While a worker runs, only that worker c
           "path"
         ]
       }
+    },
+    "wait_for_resources": {
+      "type": "boolean",
+      "description": "Worker edit waits for access by default. Set false to receive conflicts immediately for negotiation."
     },
     "owner": {
       "type": "string",

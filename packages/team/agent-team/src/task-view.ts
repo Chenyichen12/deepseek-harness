@@ -24,8 +24,10 @@ export function explicitPrerequisitesMet(state: TeamState, task: TeamTaskSnapsho
  * @returns a detached task view.
  */
 export function projectTaskView(state: TeamState, task: TeamTaskSnapshot,
-  graph = new DependencyIndex(state.tasks, state.waits)): TeamTaskView {
+  graph = new DependencyIndex(state.tasks, state.waits, state.products)): TeamTaskView {
   const request = state.waits?.find(w => w.taskId === task.id)
+  const products = graph.products.producedBy(task.id)
+  const versionIssues = graph.versionIssues(task.id)
   const resourceBlockedBy = graph.resourceBlockedBy(task.id)
   const blocked = request ? graph.conflicts(task, { ...task, ...request }) : graph.holders.conflicts(task)
   const warnings = new Set<string>()
@@ -37,6 +39,10 @@ export function projectTaskView(state: TeamState, task: TeamTaskSnapshot,
     }
   }
   return {
+    ...(products.length && { products }),
+    ...(versionIssues.length && { versionIssues }),
+    ...(request?.suspended && { suspended: request.suspended }),
+    ...(request && { requestedAccess: access(request) }),
     ...(task.output !== undefined && { output: task.output }),
     ...(task.phase !== undefined && { phase: task.phase }),
     ...(task.createdBy && { createdBy: task.createdBy }),

@@ -64,7 +64,11 @@ kind: "package-reference"
 
 创建任务时传入 `reads` 和 `writes`，每项形如 `{"kind":"path","type":"file","path":"src/index.ts"}`。目录使用 `directory`。多个任务可并行读取同一资源。默认读取计划生成的结果。如需在待执行的写入之前读取现有内容，给这一项读取声明加上 `"version":"current"`。依赖图自动推导这些前置任务并通过 `resourceBlockedBy` 返回。使用 `blocked_by` 补充其他执行顺序，使用 `parent_task_id` 记录子任务来源。
 
-使用 `team_task_update` 的 `edit` 操作替换列表，省略列表保留原值，传入 `[]` 清空。等修改成功后再访问新资源。如果必须等待尚未执行的生产任务，安全停工后使用 `yield`，提供修改后的列表和 `output` 交接说明，释放当前占用并重新排队。
+要消费指定文件的产物，在读取声明中加上 `"producer":"task-1"` 或 `"version":1`。用 `{"id":"path:src/index.ts"}` 调用 `team_resource_get` 可以查到版本和写入任务 ID。输入不可用时，先检查 `versionIssues` 再调整计划。详见[资源顺序](../agent-team/README.zh.md#resource-graph)。
+
+使用 `team_task_update` 的 `edit` 操作替换列表，省略列表保留原值，传入 `[]` 清空。申请发生冲突时，Worker 自动等待并归还执行槽。需要主动协商时，设置 `wait_for_resources: false` 以立即获取冲突。若要让出整个任务，可用 `yield` 提交修订后的声明和 `output` 交接说明。
+
+本地的 `read`、`read_image`、`write`、`edit`、`apply_patch` 和 `str_replace_editor` 在访问内容前申请缺少的路径。补丁一次申请所有路径。`glob`、`grep` 和目录查看在调用结束时释放额外读取权限。尽量缩小搜索范围，避免阻塞无关写者。授权变更后用新授权或 `team_task_get` 查询最新修订号。未领取任务的 Lead 可以查看没有活跃写者的路径，修改前需要领取任务。
 
 启动调度或处理完事件、消息后，如果调度仍在运行且没有需要立即处理的事项，Lead 单独调用 `team_schedule_wait`。[Team 服务](../agent-team/README.zh.md) 每次交付一个事件及其 `event.kind` 对应的策略。没有可交付的事件时，调用会挂起。Lead 参考 `strategy.action` 和 `strategy.tools` 处理完当前事件后再等待。用户输入或成员私信会让等待返回 `inputPending: true`，队列中的事件保持不变。Lead 收到 `schedule_review` 并核对产出后，才能用返回的 `revision` 调用 `team_schedule_finish`。
 
@@ -72,7 +76,7 @@ kind: "package-reference"
 
 使用 `team_graph_plan` 比较 `gainedReady`、`lostReady` 和 `cyclicTasks`。预演默认模拟执行中的任务让出资源并重新排队。在 `changes` 中为执行中的任务设置 `keep_running: true`，可模拟持有者释放部分资源后继续工作。例如，持有者发布稳定模块后可继续编写测试，其他任务可以同时使用该模块。请持有者先停止访问要释放的资源，再用 `edit` 缩小声明范围。只有 Lead 可以提交 `apply: true`，且只可修改待执行任务，不能传入 `keep_running`。
 
-单独考虑 `retryableEdits` 中的任务。这些 Worker 已有执行槽，可以在资源释放后重试变更。用 `reblockedEdits` 查看其他哪些 Worker 的申请会再次受阻。预演不会预留资源。
+`retryableEdits` 中的申请和新就绪任务分别统计。阻塞解除后，挂起的 Worker 自动重试。用 `reblockedEdits` 查看其他哪些 Worker 的申请会再次受阻。预演不会预留资源。
 
 ### 成功与失败的表现
 
@@ -102,6 +106,7 @@ kind: "package-reference"
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口、已移除键拒绝、Team 策略，以及按 Agent 提供的任务工具 |
+| [`src/file-access.ts`](src/file-access.ts) | 解析工作区目标、申请权限并报告已提交的文件变更 |
 
 ### 策略与工具
 
@@ -141,15 +146,15 @@ kind: "package-reference"
 ```markdown
 Agent Teams is available in this session. Default to parallel execution. Honor the user's scope, limits and requests for extra caution.
 
-Anyone can publish work immediately with team_task_create. Split implementation, tests, docs and verification by deliverable. Issue one call per distinct task in the same response. Include acceptance criteria and applicable user constraints on tools, scope and paths. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
+Anyone can publish work immediately with team_task_create. Split by deliverable. Issue one call per distinct task in the same response. Keep briefs short. Include acceptance criteria and applicable user constraints on tools, scope and paths. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
 
-Declare narrow workspace-relative files or directories in reads and writes, including script outputs. Use [] for none. Shared paths are fine. Readers share access and the scheduler orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
+Declare narrow workspace-relative files or directories in reads and writes, including script outputs. Use [] for none. Readers share access. The scheduler orders producers before consumers and serializes overlapping writes. For a specific input, set producer to its task id or version to its exact number. Check team_resource_get for the latest version and writer. If the input was replaced, replan before reading it. Reserve blocked_by for other prerequisites.
 
-As Lead, when outputs and paths are clear, publish tasks in your first response. Leave input inspection to the owners. If scope is uncertain, run discovery alongside known work. Start dispatch once with team_schedule_start, a goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. At each decision, publish newly independent work.
+As Lead, when outputs and paths are clear, publish tasks in your first response. Leave input inspection to the owners. Otherwise run discovery alongside known work. Start once with team_schedule_start and a concise goal. Add plan milestones only for useful decisions. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. At each decision, publish newly independent work.
 
 For a major plan change, pause dispatch with team_schedule_pause if affected tasks could start. Keep running owners in control of their access. Use team_task_update to redirect explicit dependencies and delete obsolete pending tasks. Publish replacements. Preview pending read/write changes together with team_graph_plan, then apply with current revisions and resume with team_schedule_resume and the revised plan. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
 
-Workers use the paths and grants from team_task_get directly. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. Drop reads after last use. Publish stable outputs before releasing writes. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
+Workers use the matching Team grant directly. If missing or stale, get the current assignment with team_task_get. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Local file tools request extra paths automatically and wait for access. Declare script inputs and outputs before running commands. Drop reads after last use. Publish stable outputs before releasing writes. Use the latest task revision after grant changes. Negotiate explicit conflicts via send_message before escalating. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
 ```
 
 #### Token 影响
@@ -180,7 +185,7 @@ Lead 还会收到调度控制工具，因此与 Worker 的工具列表不同。�
 
 这些限制说明策略与工具无法为一支团队保证什么。它们是当前包约束，不是与其他协作方式的对比。
 
-- **提示词策略只负责协调，不负责 confinement**——它无法阻止 Bash 或外部进程写入重叠文件。
+- **外部进程** — Shell 命令、生成器和远程主机需要显式声明资源。插件无法观察它们的每次读写。
 - **任务权限需要在线根** — 工具可用不保证操作执行时调用者的根仍在线。
 - **无 Web 控件** — 浏览器任务板展示不属于此运行时包。
 

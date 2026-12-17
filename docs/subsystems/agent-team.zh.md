@@ -73,7 +73,11 @@ interface TeamTaskSnapshot extends TaskDetails {
 
 派发中（`dispatching`）及执行中（`in_progress`）的任务占用资源。`failed` 任务等待负责人处理。任务视图携带创建者、来源和冲突信息。
 
+`team/resource-wait` 将申请与已授权范围分开记录。`suspended` 表示该 Worker 等待资源期间保留归属并归还执行槽。重新获得执行槽后，运行时再次检查任务修订号和资源图。
+
 [资源图](../../packages/team/agent-team/README.zh.md#resource-graph)根据待执行任务的声明、生效的占用和被拒绝的变更推导 `resourceBlockedBy`。任务板发生变化后，服务重新计算约束。显式 `blockedBy` 用于无法通过文件读写表达的前置条件。
+
+`team/resource-write` 在 Lead 的日志中记录生产任务、已确认变更的文件及其新版本。每次变更还递增具名上级目录的版本。读取可以用 `producer` 或数字 `version` 选择产物。`team_resource_get` 返回 `lastWriterTaskId` 和可用时的 `previousWriterTaskId`。无法提供指定版本时，`versionIssues` 说明原因。
 
 使用 `TeamGraphQuery` 将 `TeamGraphView` 聚焦于重叠资源或任务及其相邻任务。边由前置任务指向依赖方。`TeamGraphPlan` 针对指定版本提出替换声明，`TeamGraphResult` 比较前后的就绪集合。`TeamDiagnostics` 分别统计显式阻塞和资源阻塞，同时受两者阻塞的任务计入显式阻塞。
 
@@ -92,6 +96,11 @@ interface TeamTaskSnapshot extends TaskDetails {
 ```ts type-equiv
 /** Runtime-enriched task view returned to tools and hosts. */
 interface TeamTaskView extends TaskDetails {
+  /** Latest observed product per resource, even after the task drops its grant. */
+  readonly products?: TeamResourceWrite[]
+  readonly suspended?: true
+  readonly requestedAccess?: { reads: TeamResourceRead[]; writes: TeamResource[] }
+  readonly versionIssues?: TeamVersionIssue[]
   readonly conflicts?: TeamConflict[]
   /** Unfinished resource prerequisites, derived from the live declarations. */
   readonly resourceBlockedBy?: TeamTaskId[]
@@ -215,6 +224,14 @@ listTasks(caller: Agent): TeamTaskView[]
  * @throws TEAM_TASK_PERSISTENCE_UNCONFIRMED when the task is visible but durability is unknown; read it before retrying.
  */
 async updateTask(caller: Agent, request: UpdateTeamTaskRequest, signal?: AbortSignal): Promise<TeamTaskView>
+
+/** Acquire all paths of an operation before allowing it to run.
+ * @param caller - exact live member performing the operation.
+ * @param request - canonical workspace files and directories to access together.
+ * @param signal - operation cancellation while waiting for access or execution capacity.
+ * @returns a lease to finish even on failure, including for an unassigned Lead reading a free path.
+ */
+async beginAccess(caller: Agent, request: TeamAccessRequest, signal: AbortSignal): Promise<TeamAccessLease>
 
 /** Inspect the live resource-derived order without reserving work.
  * @param caller - live member of the enabled Team.

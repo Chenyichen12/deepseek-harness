@@ -776,15 +776,18 @@ describe('dsh-tool-team', () => {
     const second = await claim(worker, 'Check exports')
     expect(await graph()).toMatchObject({ edges: [], tasks: [{ access: 'read' }, { access: 'read' }] })
     const upgrade = { ...second, reads: [], writes: [resource] }
-    const denied = await execute(ctx, worker, 'team_task_update', upgrade)
+    const denied = await execute(ctx, worker, 'team_task_update', { ...upgrade, wait_for_resources: false })
     expect(denied.error?.info).toEqual({ name: 'TeamError', code: 'TEAM_RESOURCE_CONFLICT' })
     expect(await graph()).toMatchObject({
       tasks: [{ access: 'read' }, { access: 'read', request: 'write', revision: 3 }],
       edges: [{ from: first.task_id, to: second.task_id, reason: 'request' }],
     })
+    const pending = execute(ctx, worker, 'team_task_update', upgrade)
+    await vi.waitFor(() => { expect(ctx.subagents.capacityOf(lead).running).toBe(0) })
+    expect(await graph()).toMatchObject({ tasks: [{ access: 'read' }, { request: 'write', suspended: true }] })
     await execute(ctx, lead, 'team_task_update', { ...first, reads: [] })
-    expect(await graph()).toMatchObject({ edges: [], tasks: [{ id: second.task_id, access: 'read' }] })
-    const granted = await execute(ctx, worker, 'team_task_update', upgrade)
+    const granted = await pending
+    expect(ctx.subagents.capacityOf(lead).running).toBe(1)
     expect(JSON.parse(text(granted))).toMatchObject({ writes: [resource], revision: 4 })
     expect(await graph()).toMatchObject({ edges: [], tasks: [{ access: 'write' }] })
     await activation.dispose()

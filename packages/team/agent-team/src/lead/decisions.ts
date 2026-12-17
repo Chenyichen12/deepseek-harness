@@ -207,7 +207,7 @@ export class LeadDecisions {
    * @returns the next decision, skipping a terminal status invalidated by new work.
    */
   take(schedule: Pick<TeamSchedule, 'status' | 'revision'>, manual?: TeamState): LeadDecision | undefined {
-    if (manual?.waits) this.withdrawResolved(new DependencyIndex(manual.tasks, manual.waits), manual, true)
+    if (manual?.waits) this.withdrawResolved(new DependencyIndex(manual.tasks, manual.waits, manual.products), manual, true)
     if (schedule.status === 'running' && this.transition !== 'running') this.report('running')
     const decision = this.queue.take()
     if (decision?.event.kind === 'schedule_review') this.reviewed = schedule.revision

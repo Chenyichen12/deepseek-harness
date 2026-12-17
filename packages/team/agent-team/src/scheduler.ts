@@ -95,7 +95,7 @@ export class TeamScheduler {
     const { status, revision } = this.scheduleState(state.schedule)
     if (this.root.inbox.nextStep.length) return { status, revision, inputPending: true }
     if (this.active && this.decisions.needsRefresh(state)) {
-      const graph = new DependencyIndex(state.tasks, state.waits)
+      const graph = new DependencyIndex(state.tasks, state.waits, state.products)
       this.advise(graph, this.capacity(state.tasks).slots, status, state.schedule?.reason)
     }
     const decision = this.decisions.take({ status, revision }, this.active ? undefined : state)
@@ -277,24 +277,35 @@ export class TeamScheduler {
         const state = this.journal.state(root)
         if (!this.active || !state.enabled) return
         const { holders, idle, slots } = this.capacity(state.tasks)
-        const graph = new DependencyIndex(state.tasks, state.waits)
-        const { selected, deferredWriters } = planDispatch(state.tasks, this.age, this.threshold, slots, graph)
+        const graph = new DependencyIndex(state.tasks, state.waits, state.products)
+        const suspended = new Set(state.waits?.filter(w => w.suspended).map(w => w.taskId))
+        const resuming = [...suspended].filter((id) => {
+          const owner = graph.task(id).ownerId
+          // Restored requests have no pending tool call until a live worker asks again.
+          return owner && this.ctx.agents.get(owner)?.status === 'running' &&
+            (!graph.blockerCount(id) || graph.versionIssues(id).length)
+        }).length
+        // Idle children are still occupying slots. Let them settle before reusing the last slot owed to a waiter.
+        const available = Math.max(0, slots - resuming)
+        const { selected, deferredWriters } = planDispatch(state.tasks, this.age, this.threshold, available, graph)
         if (!selected.length) {
           const done = !this.starting.size && !this.workers.size && state.tasks.every(t => t.status === 'completed' || t.status === 'deleted')
-          const blocked = !done && !this.starting.size && !this.workers.size &&
+          const advancing = [...this.workers.values()].some(t => !suspended.has(t.id))
+          const blocked = !done && !this.starting.size && !advancing && !resuming &&
             (!holders.length || holders.some((task) => {
               const owner = task.ownerId && this.ctx.agents.get(task.ownerId)
-              return !owner || owner === root || owner.status === 'idle'
+              return !owner || owner === root || owner.status === 'idle' || suspended.has(task.id)
             }))
           const cycles = blocked ? graph.cycles() : []
-          const reason = cycles[0]
-            ? 'Resource cycle among ' + cycles[0].join(', ') + '.'
-            : 'No available worker can advance the remaining tasks.'
+          const missing = blocked && state.tasks.find(task => graph.versionIssues(task.id).length)
+          let reason = 'No available worker can advance the remaining tasks.'
+          if (missing) reason = 'Check versionIssues for ' + missing.id + ' and select an available output or add its producer.'
+          if (cycles[0]) reason = 'Resource cycle among ' + cycles[0].join(', ') + '.'
           const progress = blocked ? 'blocked' : 'running'
           const status = done ? 'review' : progress
           if (state.schedule?.status === 'running') this.decisions.report('running')
           await this.report(status, blocked ? reason : undefined)
-          this.advise(graph, slots, status, blocked ? reason : undefined)
+          this.advise(graph, available, status, blocked ? reason : undefined)
           return
         }
         this.decisions.report('running')

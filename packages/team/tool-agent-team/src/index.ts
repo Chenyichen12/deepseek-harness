@@ -4,11 +4,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SubagentError } from '@deepseek-ai/dsh-subagent'
-import type { TeamLeadEvent, TeamTaskId, TeamTaskView } from '@deepseek-ai/dsh-agent-team'
+import type { TeamLeadEvent, TeamResourceRead, TeamTaskId, TeamTaskView } from '@deepseek-ai/dsh-agent-team'
 import { defineTool, ToolArgsError, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import type { InferValue, ParameterSchemaSpec, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { registerFileAccess } from './file-access.ts'
 
 /** Cordis plugin name. */
 export const name = 'tool-agent-team'
@@ -29,13 +30,13 @@ const TEAM_POLICY = `Agent Teams is available in this session. Default to parall
 
 Anyone can publish work immediately with team_task_create. Split by deliverable. Issue one call per distinct task in the same response. Keep briefs short. Include acceptance criteria and applicable user constraints on tools, scope and paths. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
 
-Declare narrow workspace-relative files or directories in reads and writes, including script outputs. Use [] for none. Shared paths are fine. Readers share access and the scheduler orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
+Declare narrow workspace-relative files or directories in reads and writes, including script outputs. Use [] for none. Readers share access. The scheduler orders producers before consumers and serializes overlapping writes. For a specific input, set producer to its task id or version to its exact number. Check team_resource_get for the latest version and writer. If the input was replaced, replan before reading it. Reserve blocked_by for other prerequisites.
 
 As Lead, when outputs and paths are clear, publish tasks in your first response. Leave input inspection to the owners. Otherwise run discovery alongside known work. Start once with team_schedule_start and a concise goal. Add plan milestones only for useful decisions. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. At each decision, publish newly independent work.
 
 For a major plan change, pause dispatch with team_schedule_pause if affected tasks could start. Keep running owners in control of their access. Use team_task_update to redirect explicit dependencies and delete obsolete pending tasks. Publish replacements. Preview pending read/write changes together with team_graph_plan, then apply with current revisions and resume with team_schedule_resume and the revised plan. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
 
-Workers use the matching Team grant directly. If missing or stale, get the current assignment with team_task_get. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. Drop reads after last use. Publish stable outputs before releasing writes. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.`
+Workers use the matching Team grant directly. If missing or stale, get the current assignment with team_task_get. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Local file tools request extra paths automatically and wait for access. Declare script inputs and outputs before running commands. Drop reads after last use. Publish stable outputs before releasing writes. Use the latest task revision after grant changes. Negotiate explicit conflicts via send_message before escalating. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.`
 
 const RESOURCE = {
   type: 'object', additionalProperties: false,
@@ -49,7 +50,9 @@ const DECLARATIONS = { type: 'array', items: RESOURCE } as const
 const READS = {
   type: 'array', items: { ...RESOURCE, properties: {
     ...RESOURCE.properties,
-    version: { type: 'string', enum: ['current'], description: 'Read before pending writes. Omit to consume planned output.' },
+    version: { oneOf: [{ type: 'string', const: 'current' }, { type: 'integer' }],
+      description: 'Exact resource version (0 for the initial state), or current to read before pending writes. Omit for planned output.' },
+    producer: { type: 'string', description: 'Task id whose output to read before another task replaces it. Omit version when set.' },
   } },
 } as const
 const IDS = { type: 'array', required: true, items: { type: 'string' } } as const
@@ -79,7 +82,22 @@ const RESOURCE_VIEW = {
   properties: {
     id: { type: 'string', required: true }, resource: { ...RESOURCE, required: true },
     readers: IDS, writers: IDS, waitingReaders: IDS, waitingWriters: IDS,
+    version: COUNT, lastWriterTaskId: { type: 'string' }, previousWriterTaskId: { type: 'string' }, deleted: { type: 'boolean' },
   },
+} as const
+
+function inputReads(items: InferValue<typeof READS>): TeamResourceRead[] {
+  return items.map(({ producer, ...read }) => ({
+    ...read, ...(producer !== undefined && { producer: brandString<TeamTaskId>(producer) }),
+  }))
+}
+
+const ACCESS_STATUS = {
+  suspended: { type: 'boolean' },
+  versionIssues: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+    resource: TEXT, version: COUNT, lastWriterTaskId: { type: 'string' },
+    reason: { type: 'string', required: true, enum: ['superseded', 'missing', 'deleted'] },
+  } } },
 } as const
 
 function leadEvent<const K extends TeamLeadEvent['kind'], const P extends ParameterSchemaSpec>(kind: K, fields: P) {
@@ -134,6 +152,13 @@ const TASK_VIEW_SCHEMA = {
     output: { type: 'string' }, phase: { type: 'string' },
     creatorName: { type: 'string' }, parentTaskId: { type: 'string' },
     reads: READS, writes: DECLARATIONS,
+    ...ACCESS_STATUS,
+    requestedAccess: { type: 'object', additionalProperties: false, properties: {
+      reads: { ...READS, required: true }, writes: { ...DECLARATIONS, required: true },
+    } },
+    products: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+      resource: { ...RESOURCE, required: true }, version: COUNT, deleted: { type: 'boolean' },
+    } } },
     conflicts: CONFLICTS,
     writeScopes: { type: 'array', required: true, items: { type: 'string' } },
     ready: { type: 'boolean', required: true },
@@ -210,6 +235,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       return false
     }
   }
+  registerFileAccess(ctx, enabled)
   const tools = new AgentToolRegistry()
   const sync = (agent: Agent): void => { tools.set(agent, enabled(agent)
     ? ctx.subagents.rootOf(agent) === agent ? [...TEAM_TOOL_NAMES, 'team_schedule_wait', ...CONTROLS.map(op => 'team_schedule_' + op)] : TEAM_TOOL_NAMES
@@ -274,7 +300,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         id: { type: 'string', required: true }, revision: COUNT, status: STATUS, owner: { type: 'string' },
         ready: { type: 'boolean', required: true }, blockers: COUNT, dependents: COUNT, unlocks: COUNT,
         cycle: { type: 'string' }, access: GRAPH_ACCESS, request: GRAPH_ACCESS,
-        hold: GRAPH_HOLD,
+        hold: GRAPH_HOLD, ...ACCESS_STATUS,
       } } },
       edges: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
         from: { type: 'string', required: true }, to: { type: 'string', required: true },
@@ -314,8 +340,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     isConcurrencySafe: args => !args.apply,
     async execute({ changes, apply }, exec) {
       return ctx.agentTeams.planGraph(callingAgent(exec.agent, 'team_graph_plan'), {
-        changes: changes.map(({ task_id, expected_revision, keep_running, ...fields }) => ({
+        changes: changes.map(({ task_id, expected_revision, keep_running, reads, ...fields }) => ({
           taskId: brandString<TeamTaskId>(task_id), expectedRevision: expected_revision, ...fields,
+          ...(reads && { reads: inputReads(reads) }),
           ...(keep_running !== undefined && { keepRunning: keep_running }),
         })),
         ...(apply !== undefined && { apply }),
@@ -343,7 +370,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         description: args.description,
         ...(args.phase !== undefined && { phase: args.phase }),
         ...args.blocked_by === undefined ? {} : { blockedBy: args.blocked_by.map(brandString<TeamTaskId>) },
-        reads: args.reads, writes: args.writes,
+        reads: inputReads(args.reads), writes: args.writes,
         ...(args.parent_task_id !== undefined && { parentTaskId: brandString<TeamTaskId>(args.parent_task_id) }),
       }, exec.signal)
       return withOwnerName(task)
@@ -412,7 +439,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.effect(() => tools.register(defineTool({
     name: 'team_task_update',
     host: 'independent',
-    description: 'Update a task using its latest revision. While a worker runs, only that worker can change its grants or give up its task. Redirect explicit dependents before deleting pending work. Resource edges follow reads and writes.',
+    description: 'Edit using the latest task revision. Replace changed lists, omit unchanged ones and use [] to clear. Workers control active grants. The Lead can release a suspended assignment to resolve a cycle. Redirect explicit dependents before deleting work.',
     parameters: {
       task_id: { type: 'string', required: true, description: 'Shared task id.' },
       expected_revision: { type: 'integer', required: true, description: 'Current task revision used as the CAS precondition.' },
@@ -428,13 +455,17 @@ export function apply(ctx: Context, config: Config = {}): void {
       phase: { type: 'string', description: 'Optional plan milestone. Does not block dispatch.' },
       blocked_by: { type: 'array', items: { type: 'string' }, description: 'Complete blocker list for set_dependencies.' },
       reads: READS, writes: DECLARATIONS,
+      wait_for_resources: { type: 'boolean', description: 'Worker edit waits for access by default. Set false to receive conflicts immediately for negotiation.' },
       owner: { type: 'string', description: 'Agent name of the root or any continuable descendant for root-only reassign; omit to unassign.' },
     },
     output: jsonOutput(TASK_VIEW_SCHEMA),
     async execute(args, exec) {
       const caller = callingAgent(exec.agent, 'team_task_update')
       const taskId = brandString<TeamTaskId>(args.task_id)
+      const wait = args.action === 'edit' && ctx.subagents.rootOf(caller) !== caller
+      if (args.wait_for_resources !== undefined && !wait) throw new ToolArgsError(['Only a worker edit accepts wait_for_resources.'])
       const task = await ctx.agentTeams.updateTask(caller, {
+        ...(wait && { waitForResources: args.wait_for_resources ?? true }),
         taskId,
         expectedRevision: args.expected_revision,
         action: args.action,
@@ -443,7 +474,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         ...args.description === undefined ? {} : { description: args.description },
         ...(args.phase !== undefined && { phase: args.phase }),
         ...args.blocked_by === undefined ? {} : { blockedBy: args.blocked_by.map(brandString<TeamTaskId>) },
-        ...(args.reads && { reads: args.reads }), ...(args.writes && { writes: args.writes }),
+        ...(args.reads && { reads: inputReads(args.reads) }), ...(args.writes && { writes: args.writes }),
         ...args.owner === undefined ? {} : { owner: await ctx.subagents.resolveName(caller, args.owner, exec.signal) },
       }, exec.signal)
       return withOwnerName(task)
@@ -506,7 +537,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     },
   })), 'tool-agent-team.team_resource_list')
   ctx.effect(() => tools.register(defineTool({
-    name: 'team_resource_get', host: 'independent', description: 'Inspect a resource by its shared board id.',
+    name: 'team_resource_get', host: 'independent', description: 'Inspect a resource by board id, including version, last and previous writer task ids, holders and pending requests.',
     parameters: { id: { type: 'string', required: true } },
     output: jsonOutput(RESOURCE_VIEW),
     isConcurrencySafe: () => true,

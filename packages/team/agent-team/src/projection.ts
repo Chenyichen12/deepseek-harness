@@ -7,6 +7,7 @@ import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type {
   TeamActivity,
   TeamId,
+  TeamProduct,
   TeamSchedule,
   TeamResourceId,
   TeamResourceWait,
@@ -16,6 +17,9 @@ import type {
 } from './types.ts'
 import type { TeamTaskId } from './types.ts'
 import { DependencyIndex } from './graph/dependencies.ts'
+import { covers } from './graph/narrow.ts'
+import { advanceProducts, assertProducers } from './graph/products.ts'
+import { TeamError } from './error.ts'
 import { assertTaskGraphCandidate } from './task-graph.ts'
 import { DEFAULT_WRITE_HOTSPOT_THRESHOLD, diagnose } from './diagnostics.ts'
 import { access, resourceId, resources } from './resources.ts'
@@ -35,7 +39,23 @@ const resourceSchema = z.object({
   kind: z.literal('path'), path: z.string().min(1).refine(path => !/^(?:[a-z]:|\/)|\\|(?:^|\/)\.{1,2}(?:\/|$)|\/\/|\/$/iu.test(path)),
   type: z.enum(['file', 'directory']),
 }).strict()
-const readsSchema = z.array(resourceSchema.extend({ version: z.literal('current').optional() }))
+const readScopeSchema = resourceSchema.extend({ path: z.union([z.literal('.'), resourceSchema.shape.path]) })
+const readsSchema = z.array(readScopeSchema.extend({
+  version: z.union([z.literal('current'), nonNegativeSafeInteger]).optional(),
+  producer: teamTaskIdSchema.optional(),
+}).refine(read => (read.version === undefined || read.producer === undefined) &&
+  (read.path !== '.' || read.type === 'directory' && read.version === 'current')))
+const writeSchema = z.object({
+  resource: resourceSchema, version: positiveSafeInteger, deleted: z.literal(true).optional(),
+}).strict()
+const writeEventSchema = z.object({
+  teamId: teamIdSchema, taskId: teamTaskIdSchema,
+  writes: z.array(writeSchema.refine(write => write.resource.type === 'file')).min(1),
+}).strict() as z.ZodType<SessionEventMap['team/resource-write']>
+const productSchema = writeSchema.extend({
+  taskId: teamTaskIdSchema, previousWriterTaskId: teamTaskIdSchema.optional(),
+}).refine(product => (!product.deleted || product.resource.type === 'file') &&
+  (product.version > 1) === (product.previousWriterTaskId !== undefined))
 const taskDetails = {
   output: z.string().min(1).max(16_384).optional(),
   phase: z.string().min(1).max(200).optional(),
@@ -58,7 +78,17 @@ const scheduleSchema = z.object({
   running: nonNegativeSafeInteger, limit: positiveSafeInteger, revision: nonNegativeSafeInteger, reason: z.string().optional(),
 }).strict() as z.ZodType<TeamSchedule>
 
-const teamTaskSnapshotSchema = z.object({
+function validAccess(value: TeamTaskSnapshot | TeamResourceWait): boolean {
+  try {
+    access(value)
+    return true
+  } catch (error: unknown) {
+    if (error instanceof TeamError) return false
+    throw error
+  }
+}
+
+const teamTaskSnapshotSchema = (z.object({
   id: teamTaskIdSchema,
   revision: positiveSafeInteger,
   subject: z.string(),
@@ -71,12 +101,10 @@ const teamTaskSnapshotSchema = z.object({
   writeScopes: z.array(z.string()),
 }).strict().refine(task => task.ownerName === undefined || task.ownerId !== undefined, {
   message: 'task ownerName requires ownerId',
-}) as z.ZodType<TeamTaskSnapshot>
+}) as z.ZodType<TeamTaskSnapshot>).refine(validAccess)
 
-const teamEventSelectorSchema = z.object({
-  version: nonNegativeSafeInteger,
-  teamId: teamIdSchema,
-}).loose()
+const teamSelectorSchema = z.object({ teamId: teamIdSchema }).loose()
+const teamEventSelectorSchema = teamSelectorSchema.extend({ version: nonNegativeSafeInteger })
 
 const teamTaskEventSchema = z.object({
   version: z.union([z.literal(2), z.literal(3)]),
@@ -93,7 +121,9 @@ export interface TeamState {
   readonly enabled?: boolean
   readonly activity?: TeamActivity[]
   readonly schedule?: TeamSchedule
-  readonly waits?: TeamResourceWait[]
+  readonly waits?: readonly TeamResourceWait[]
+  /** Latest file and ancestor directory versions per writer, including released grants. */
+  readonly products?: readonly TeamProduct[]
   readonly id: TeamId
   readonly tasks: readonly TeamTaskSnapshot[]
   readonly nextTaskNumber: number
@@ -120,9 +150,11 @@ export interface TeamProjectionState extends TeamState {
   readonly failure?: string
 }
 
-const waitSchema = z.object({
+const waitSchema = (z.object({
   taskId: teamTaskIdSchema, revision: positiveSafeInteger, reads: readsSchema, writes: z.array(resourceSchema),
-}).strict() as z.ZodType<TeamResourceWait>
+  suspended: z.literal(true).optional(),
+}).strict() as z.ZodType<TeamResourceWait>).refine(validAccess)
+const waitEventSchema = z.object({ teamId: teamIdSchema, request: waitSchema }).strict()
 const teamModeSchema = z.object({ enabled: z.boolean() }).strict()
 
 const teamProjectionEntrySchema = z.object({
@@ -131,6 +163,7 @@ const teamProjectionEntrySchema = z.object({
   schedule: scheduleSchema.optional(),
   activity: activitySchema.optional(),
   waits: z.array(waitSchema).optional(),
+  products: z.array(productSchema).optional(),
   id: teamIdSchema,
   tasks: z.array(teamTaskSnapshotSchema),
   nextTaskNumber: positiveSafeInteger,
@@ -138,11 +171,12 @@ const teamProjectionEntrySchema = z.object({
 }).strict() as z.ZodType<TeamProjectionState>
 
 /** Decode one persisted Team value and retain the schema failure as its cause. */
-function parsePersisted<T>(type: 'team/task' | 'team/mode', schema: z.ZodType<T>, value: unknown): T {
+function parsePersisted<T>(type: 'team/task' | 'team/mode' | 'team/resource-wait' | 'team/resource-write',
+  schema: z.ZodType<T>, value: unknown): T {
   try {
     return schema.parse(value)
   } catch (error: unknown) {
-    throw new Error(`persisted Agent Teams ${type} payload is invalid`, { cause: error })
+    throw new TeamError(`persisted Agent Teams ${type} payload is invalid`, 'TEAM_STATE_CORRUPT', { cause: error })
   }
 }
 
@@ -152,17 +186,41 @@ function recordAccess(state: TeamProjectionState, seq: number, taskId: TeamTaskI
   return [...(state.activity ?? []), { seq, taskId, waiting, reads: reads.map(resourceId), writes: writes.map(resourceId) }]
 }
 
+/** File versions come from the writer. Each mutation also advances every enclosing directory once. */
+function recordWrites(state: TeamProjectionState, { taskId, writes }: SessionEventMap['team/resource-write']): TeamProjectionState {
+  const task = state.tasks.find(candidate => candidate.id === taskId)
+  if (task?.status !== 'in_progress' || !task.ownerId || state.waits?.some(wait => wait.taskId === taskId && wait.suspended)) {
+    throw new TeamError('A recorded write requires an active Team task', 'TEAM_STATE_CORRUPT')
+  }
+  const grant = access(task)
+  const products = state.products ?? []
+  for (const write of writes) {
+    if (!grant.writes.some(scope => covers(scope, write.resource))) {
+      throw new TeamError(`Recorded write outside Team task "${taskId}" grants`, 'TEAM_STATE_CORRUPT')
+    }
+  }
+  const { changed } = advanceProducts(products, taskId, writes)
+  const retained = products.filter(product => product.taskId !== taskId || !changed.has(resourceId(product.resource)))
+  return { ...state, products: [...retained, ...changed.values()], tasks: [...state.tasks] }
+}
+
 function applyProjectionEvent(state: TeamProjectionState, event: SessionEvent): TeamProjectionState {
   try {
     if (event.type === 'team/mode') {
       if (event.seq < state.inheritedEventCount) return state
       return { ...state, ...parsePersisted(event.type, teamModeSchema, event.data) }
     }
-    if (event.type === 'team/resource-wait' && state.failure === undefined) {
-      const { teamId, request } = z.object({ teamId: teamIdSchema, request: waitSchema }).strict().parse(event.data)
-      if (teamId !== state.id) return state
+    if ((event.type === 'team/resource-write' || event.type === 'team/resource-wait') && state.failure === undefined) {
+      if (parsePersisted(event.type, teamSelectorSchema, event.data).teamId !== state.id) return state
+      if (event.type === 'team/resource-write') {
+        return recordWrites(state, parsePersisted(event.type, writeEventSchema, event.data))
+      }
+      const { request } = parsePersisted(event.type, waitEventSchema, event.data)
       const target = state.tasks.find(t => t.id === request.taskId)
-      if (target?.status !== 'in_progress' || target.revision !== request.revision) throw new Error('Invalid Team resource request')
+      if (target?.status !== 'in_progress' || target.revision !== request.revision) {
+        throw new TeamError('Invalid Team resource request', 'TEAM_STATE_CORRUPT')
+      }
+      assertProducers(state.tasks, request.taskId, request.reads)
       return {
         ...state, activity: recordAccess(state, event.seq, request.taskId, request, true), tasks: [...state.tasks],
         waits: [...(state.waits ?? []).filter(w => w.taskId !== request.taskId), request],
@@ -219,6 +277,7 @@ function applyTask(state: TeamProjectionState, task: TeamTaskSnapshot): TeamProj
     (prior || !state.tasks.some(parent => parent.id === task.parentTaskId && parent.status !== 'deleted'))) {
     throw new Error('Invalid Team task source')
   }
+  assertProducers(state.tasks, task.id, task.reads ?? [])
   assertTaskGraphCandidate(state.tasks, task)
   let nextTaskNumber = state.nextTaskNumber
   const match = numericTaskIdPattern.exec(task.id)
@@ -248,6 +307,13 @@ const teamTaskViewSchema = z.object({
   subject: z.string(),
   description: z.string(),
   ...taskDetails,
+  products: z.array(writeSchema).optional(),
+  requestedAccess: z.object({ reads: readsSchema, writes: z.array(resourceSchema) }).strict().optional(),
+  suspended: z.literal(true).optional(),
+  versionIssues: z.array(z.object({
+    resource: resourceIdSchema, version: nonNegativeSafeInteger, lastWriterTaskId: teamTaskIdSchema.optional(),
+    reason: z.enum(['superseded', 'missing', 'deleted']),
+  }).strict()).optional(),
   status: z.enum(['pending', 'dispatching', 'failed', 'in_progress', 'completed', 'deleted']),
   blockedBy: z.array(teamTaskIdSchema),
   writeScopes: z.array(z.string()),
@@ -272,7 +338,9 @@ const teamProjectionSchema = z.object({
   tasks: z.array(teamTaskViewSchema),
   schedule: scheduleSchema.optional(),
   resources: z.array(z.object({
-    id: resourceIdSchema, resource: resourceSchema, readers: z.array(teamTaskIdSchema), writers: z.array(teamTaskIdSchema),
+    id: resourceIdSchema, resource: readScopeSchema, readers: z.array(teamTaskIdSchema), writers: z.array(teamTaskIdSchema),
+    version: nonNegativeSafeInteger, lastWriterTaskId: teamTaskIdSchema.optional(),
+    previousWriterTaskId: teamTaskIdSchema.optional(), deleted: z.literal(true).optional(),
     waitingReaders: z.array(teamTaskIdSchema), waitingWriters: z.array(teamTaskIdSchema),
   }).strict()).optional(),
   failure: z.string().optional(),
@@ -282,7 +350,9 @@ const teamProjectionSchema = z.object({
 const teamProjectionViews = new WeakMap<readonly TeamTaskSnapshot[], TeamProjection>()
 
 function buildTeamProjection(state: TeamProjectionState): TeamProjection {
-  const graph = new DependencyIndex(state.tasks, state.waits)
+  const graph = new DependencyIndex(state.tasks, state.waits, state.products)
+  const hasResources = state.products?.length || state.waits?.length ||
+    state.tasks.some(t => t.reads?.length || t.writeScopes.length || t.writes?.length)
   return {
     enabled: state.enabled === true,
     ...(state.activity && { activity: state.activity }),
@@ -291,9 +361,7 @@ function buildTeamProjection(state: TeamProjectionState): TeamProjection {
       diagnostics: diagnose(state, Math.max(0, state.schedule.limit - state.schedule.running),
         state.schedule.writeHotspotThreshold ?? DEFAULT_WRITE_HOTSPOT_THRESHOLD, graph),
     }),
-    ...((state.waits?.length || state.tasks.some(t => t.reads?.length || t.writeScopes.length || t.writes?.length)) && {
-      resources: resources(graph, state.waits),
-    }),
+    ...(hasResources && { resources: resources(graph, state.waits) }),
     tasks: state.tasks
       .filter(task => task.status !== 'deleted')
       .map((task) => {
@@ -329,7 +397,7 @@ export function teamProjectionView(state: TeamProjectionState): TeamProjection {
  */
 export const teamProjectionDefinition = {
   key: 'agentTeam',
-  stateVersion: 10,
+  stateVersion: 11,
   stateSchema: teamProjectionEntrySchema,
   init: (header, inheritedEventCount: SessionLogOffset) => emptyTeamState(header.id, inheritedEventCount),
   apply: applyProjectionEvent,

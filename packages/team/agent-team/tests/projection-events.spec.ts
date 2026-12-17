@@ -10,7 +10,7 @@ import type { TeamProjectionState, TeamState } from '../src/projection.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createLiveSession, MemorySessionDataService, restoreCheckpoint } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { DecodedSessionLog } from '@deepseek-ai/dsh-agent-loop-testkit'
-import type { TeamId, TeamMessageId, TeamTaskId } from '../src/types.ts'
+import type { TeamId, TeamMessageId, TeamResourceWrite, TeamTaskId } from '../src/types.ts'
 import type { TeamMemberSnapshot, TeamMessageSnapshot, TeamTaskSnapshot } from '../src/types.ts'
 
 const ROOT = brandString<SessionId>('team-root')
@@ -126,6 +126,162 @@ function task(overrides: Partial<TeamTaskSnapshot> = {}): TeamTaskSnapshot {
     ...overrides,
   }
 }
+
+describe('Team resource versions', () => {
+  const directory = { kind: 'path', type: 'directory', path: 'src/data' } as const
+  const file = { kind: 'path', type: 'file', path: 'src/data/out' } as const
+  const sibling = { ...file, path: 'src/data/second' }
+  const writer = task({ ownerId: CHILD, status: 'in_progress', writes: [directory], writeScopes: [directory.path] })
+  const second = task({
+    id: brandString<TeamTaskId>('task-2'), ownerId: ROOT, status: 'in_progress', writes: [file], writeScopes: [file.path],
+  })
+  const assign = (task: TeamTaskSnapshot, seq: number) =>
+    event('team/task', { version: 3, teamId: TEAM, task }, SessionSeq(seq))
+  const commit = (seq: number, taskId: TeamTaskId, ...writes: TeamResourceWrite[]) =>
+    event('team/resource-write', { teamId: TEAM, taskId, writes }, SessionSeq(seq))
+  const initial = assign(writer, 0)
+  const first = commit(1, writer.id,
+    { resource: file, version: 1 }, { resource: file, version: 2, deleted: true }, { resource: sibling, version: 1 })
+
+  it('replays successive writers, deletions and directory versions across current and obsolete checkpoints', async () => {
+    const ctx = await replayContext()
+    const records = [
+      initial, first,
+      assign({ ...writer, status: 'completed', revision: 2, writes: [], writeScopes: [] }, 2),
+      assign(second, 3), commit(4, second.id, { resource: file, version: 3 }),
+    ]
+    const prefix = restoreCheckpoint(ctx, {}, restoreLog(records.slice(0, 2)))
+    const full = restoreCheckpoint(ctx, {}, restoreLog(records))
+    expect(restoreCheckpoint(ctx, prefix.checkpoint, restoreLog(records))).toEqual(full)
+    const obsolete = { agentTeam: { ver: 10, seq: SessionSeq(1), val: project(ROOT, [initial]) } }
+    expect(restoreCheckpoint(ctx, obsolete, restoreLog(records))).toEqual(full)
+    const invalid = { agentTeam: { ...prefix.checkpoint['agentTeam']!, val: {
+      ...project(ROOT, [initial]), products: [{ taskId: writer.id, resource: directory, version: 1, deleted: true }],
+    } } }
+    expect(restoreCheckpoint(ctx, invalid, restoreLog(records))).toEqual(full)
+    const state = teamProjectionDefinition.stateSchema.parse(full.checkpoint['agentTeam']!.val)
+    expect(state.failure).toBeUndefined()
+    expect(state.products).toHaveLength(7)
+    expect(state.products).toEqual(expect.arrayContaining([
+      { taskId: writer.id, resource: file, version: 2, previousWriterTaskId: writer.id, deleted: true },
+      { taskId: writer.id, resource: sibling, version: 1 },
+      { taskId: writer.id, resource: directory, version: 3, previousWriterTaskId: writer.id },
+      { taskId: second.id, resource: file, version: 3, previousWriterTaskId: writer.id },
+      { taskId: second.id, resource: directory, version: 4, previousWriterTaskId: writer.id },
+      { taskId: second.id, resource: { ...directory, path: 'src' }, version: 4, previousWriterTaskId: writer.id },
+    ]))
+    const view = full.snapshot.values.agentTeam
+    expect(view?.resources?.find(row => row.resource.path === file.path)).toMatchObject({
+      version: 3, lastWriterTaskId: second.id, previousWriterTaskId: writer.id,
+    })
+    expect(view?.resources?.find(row => row.resource.path === file.path)).not.toHaveProperty('deleted')
+    expect(view?.tasks[1]?.revision).toBe(1)
+  })
+
+  it('reports unavailable inputs from released products without treating deletion as a readable version', () => {
+    const released = project(ROOT, [initial, first, assign({
+      ...writer, status: 'completed', revision: 2, writes: [], writeScopes: [],
+    }, 2)])
+    expect(teamProjectionView(released).resources?.find(row => row.resource.path === file.path)).toMatchObject({
+      version: 2, deleted: true, lastWriterTaskId: writer.id, writers: [],
+    })
+    const consumer = task({ id: second.id, reads: [{ ...file, producer: writer.id }, { ...sibling, version: 0 }] })
+    const current = teamProjectionDefinition.apply(released, assign(consumer, 3))
+    const view = teamProjectionDefinition.wire.viewSchema.parse(teamProjectionView(current))
+    expect(view.tasks[1]).toMatchObject({
+      ready: false, versionIssues: [
+        { resource: 'path:src/data/out', version: 2, reason: 'deleted', lastWriterTaskId: writer.id },
+        { resource: 'path:src/data/second', version: 1, reason: 'superseded', lastWriterTaskId: writer.id },
+      ],
+    })
+  })
+
+  it('publishes a fresh view after each write while preserving earlier views and task revisions', () => {
+    const before = project(ROOT, [initial])
+    const original = teamProjectionView(before)
+    const after = teamProjectionDefinition.apply(before, first)
+    const view = teamProjectionView(after)
+    expect(view).not.toBe(original)
+    expect(teamProjectionView(after)).toBe(view)
+    expect(original.tasks[0]?.products).toBeUndefined()
+    expect(view.tasks[0]?.products).toContainEqual({ resource: file, version: 2, deleted: true })
+    expect(view.tasks[0]?.revision).toBe(1)
+    expect(before.products).toBeUndefined()
+    expect(teamProjectionDefinition.wire.viewSchema.parse(view)).toEqual(view)
+    expect(teamProjectionDefinition.apply(before, event('team/resource-write', {
+      teamId: brandString<TeamId>('other'), taskId: writer.id, writes: [],
+    }, SessionSeq(1)))).toBe(before)
+  })
+
+  it.each([writer.id, second.id])('rejects a self or absent producer %s on the task and its suspended edit', (producer) => {
+    const reads = [{ ...file, producer }]
+    expect(project(ROOT, [assign({ ...writer, reads }, 0)]).failure).toMatch(/own output|Unknown output producer/)
+    const request = { taskId: writer.id, revision: 1, reads, writes: [], suspended: true as const }
+    expect(project(ROOT, [initial, event('team/resource-wait', { teamId: TEAM, request }, SessionSeq(1))]).failure)
+      .toMatch(/own output|Unknown output producer/)
+  })
+
+  it('restores suspended requests with numeric and producer reads and rejects writes during the wait', () => {
+    const waiting = project(ROOT, [
+      assign({ ...writer, reads: [{ ...file, version: 0 }] }, 0),
+      assign({ ...second, status: 'pending', writes: [sibling], writeScopes: [sibling.path] }, 1),
+      event('team/resource-wait', { teamId: TEAM, request: {
+        taskId: writer.id, revision: 1, reads: [{ ...sibling, producer: second.id }], writes: [], suspended: true,
+      } }, SessionSeq(2)),
+    ])
+    const restored = teamProjectionDefinition.stateSchema.parse(waiting)
+    expect(restored.waits?.[0]).toMatchObject({ suspended: true, reads: [{ producer: second.id }] })
+    const view = teamProjectionDefinition.wire.viewSchema.parse(teamProjectionView(restored))
+    expect(view.tasks[0]).toMatchObject({
+      suspended: true, reads: [{ version: 0 }], requestedAccess: { reads: [{ ...sibling, producer: second.id }], writes: [] },
+    })
+    const invalid = teamProjectionDefinition.apply(restored, commit(3, writer.id, { resource: file, version: 1 }))
+    expect(invalid.failure).toMatch(/active Team task/)
+    expect(invalid.products).toBeUndefined()
+  })
+
+  it.each([
+    commit(2, writer.id, { resource: file, version: 4 }),
+    commit(2, writer.id, { resource: file, version: 2 }),
+    commit(2, writer.id, { resource: file, version: 3 }, { resource: sibling, version: 3 }),
+    commit(2, writer.id, { resource: file, version: 3 }, { resource: { ...file, path: 'src/data2/out' }, version: 1 }),
+    commit(2, writer.id, { resource: directory, version: 4 }),
+    commit(2, writer.id, { resource: file, version: 0 }),
+    commit(2, writer.id),
+    commit(2, second.id, { resource: file, version: 3 }),
+  ])('retains the last valid products after a rejected batch %#', (record) => {
+    const before = project(ROOT, [initial, first])
+    const after = teamProjectionDefinition.apply(before, record)
+    expect(after.failure).toBeDefined()
+    expect(after.products).toBe(before.products)
+    expect(teamProjectionView(after).tasks).toEqual(teamProjectionView(before).tasks)
+  })
+
+  it('requires an active writer and version one for a new file', () => {
+    expect(project(ROOT, [initial, commit(1, writer.id, { resource: file, version: 2 })]).failure).toMatch(/contiguous/)
+    expect(project(ROOT, [assign({ ...writer, status: 'dispatching' }, 0), first]).failure).toMatch(/active Team task/)
+    expect(project(ROOT, [assign({ ...writer, writes: [], reads: [directory] }, 0), first]).failure).toMatch(/outside/)
+  })
+
+  it.each([
+    [file, { ...file, version: 'current' as const }],
+    [{ ...file, producer: writer.id }, { ...file, producer: second.id }],
+    [{ ...file, version: 0, producer: writer.id }],
+    [{ ...file, version: -1 }],
+    [{ ...file, version: 0.5 }],
+    [{ ...file, version: Number.MAX_SAFE_INTEGER + 1 }],
+  ].map(reads => ({ reads })))('rejects invalid selectors on the first declaration and on deferred requests %#', ({ reads }) => {
+    const invalid = project(ROOT, [assign(task({ reads }), 0)])
+    const view = teamProjectionView(invalid)
+    expect(view.failure).toContain('invalid')
+    expect(view.tasks).toEqual([])
+    const waiting = project(ROOT, [initial, event('team/resource-wait', { teamId: TEAM, request: {
+      taskId: writer.id, revision: 1, reads, writes: [],
+    } }, SessionSeq(1))])
+    expect(waiting.failure).toContain('invalid')
+    expect(waiting.waits).toBeUndefined()
+  })
+})
 
 /** One parent catalog fact for a continuable child. */
 function catalog(childId: string, seq: number, description = `${childId} task`): SessionEvent<'subagent/catalog'> {
@@ -379,7 +535,7 @@ describe('Agent Teams projection events', () => {
       id: TEAM, inheritedEventCount: 0, enabled: false, nextTaskNumber: 2,
       tasks: [task({ revision: 2, status: 'completed', ownerId: CHILD, ownerName: 'reviewer/checker' })],
     })
-    expect(full.checkpoint['agentTeam']!.ver).toBe(10)
+    expect(full.checkpoint['agentTeam']!.ver).toBe(11)
     expect(teamProjectionView(state)).toMatchObject({ enabled: false, tasks: [{ status: 'completed' }] })
   })
 
@@ -405,7 +561,7 @@ describe('Agent Teams projection events', () => {
     const restored = restoreCheckpoint(ctx, checkpoint, restoreLog(records))
     const full = restoreCheckpoint(ctx, {}, restoreLog(records))
     expect(restored).toEqual(full)
-    expect(restored.checkpoint['agentTeam']!.ver).toBe(10)
+    expect(restored.checkpoint['agentTeam']!.ver).toBe(11)
     expect(restored.snapshot.values.agentTeam).toMatchObject({ tasks: [{ ownerName: 'reviewer/checker' }] })
     const invalid = { agentTeam: { ...checkpoint.agentTeam, val: {
       ...checkpoint.agentTeam.val, tasks: [task({ ownerName: 'reviewer' })],

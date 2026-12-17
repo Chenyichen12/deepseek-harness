@@ -788,11 +788,20 @@
                         "type": "string"
                       },
                       "version": {
+                        "oneOf": [
+                          {
+                            "type": "string",
+                            "const": "current"
+                          },
+                          {
+                            "type": "integer"
+                          }
+                        ],
+                        "description": "Exact resource version (0 for the initial state), or current to read before pending writes. Omit for planned output."
+                      },
+                      "producer": {
                         "type": "string",
-                        "description": "Read before pending writes. Omit to consume planned output.",
-                        "enum": [
-                          "current"
-                        ]
+                        "description": "Task id whose output to read before another task replaces it. Omit version when set."
                       }
                     },
                     "required": [
@@ -858,7 +867,7 @@
     },
     {
       "name": "team_resource_get",
-      "description": "Inspect a resource by its shared board id.",
+      "description": "Inspect a resource by board id, including version, last and previous writer task ids, holders and pending requests.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -947,11 +956,20 @@
                   "type": "string"
                 },
                 "version": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "const": "current"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "description": "Exact resource version (0 for the initial state), or current to read before pending writes. Omit for planned output."
+                },
+                "producer": {
                   "type": "string",
-                  "description": "Read before pending writes. Omit to consume planned output.",
-                  "enum": [
-                    "current"
-                  ]
+                  "description": "Task id whose output to read before another task replaces it. Omit version when set."
                 }
               },
               "required": [
@@ -1062,7 +1080,7 @@
     },
     {
       "name": "team_task_update",
-      "description": "Update a task using its latest revision. While a worker runs, only that worker can change its grants or give up its task. Redirect explicit dependents before deleting pending work. Resource edges follow reads and writes.",
+      "description": "Edit using the latest task revision. Replace changed lists, omit unchanged ones and use [] to clear. Workers control active grants. The Lead can release a suspended assignment to resolve a cycle. Redirect explicit dependents before deleting work.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1136,11 +1154,20 @@
                   "type": "string"
                 },
                 "version": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "const": "current"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "description": "Exact resource version (0 for the initial state), or current to read before pending writes. Omit for planned output."
+                },
+                "producer": {
                   "type": "string",
-                  "description": "Read before pending writes. Omit to consume planned output.",
-                  "enum": [
-                    "current"
-                  ]
+                  "description": "Task id whose output to read before another task replaces it. Omit version when set."
                 }
               },
               "required": [
@@ -1179,6 +1206,10 @@
                 "path"
               ]
             }
+          },
+          "wait_for_resources": {
+            "type": "boolean",
+            "description": "Worker edit waits for access by default. Set false to receive conflicts immediately for negotiation."
           },
           "owner": {
             "type": "string",

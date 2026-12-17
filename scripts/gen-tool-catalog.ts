@@ -718,7 +718,7 @@ const TOOL_PACKAGES: ToolPackage[] = [
     dir: 'tool-agent-team',
     source: 'packages/team/tool-agent-team/src/index.ts',
     requires: ['ctx.tools', 'ctx.systemPrompt', 'ctx.agentTeams', 'ctx.subagents', 'an exact live Team member Agent'],
-    writes: ['tool/call', 'team/task', 'team/schedule', 'team/resource-wait', 'tool/result'],
+    writes: ['tool/call', 'team/task', 'team/schedule', 'team/resource-wait', 'team/resource-write', 'tool/result'],
     async mount(ctx) {
       await ctx.plugin(AgentRegistry)
       await ctx.plugin(SessionStore)

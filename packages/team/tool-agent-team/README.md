@@ -58,7 +58,11 @@ Task `owner` arguments accept the names that `list_agents` shows: `lead`, a full
 
 Pass `reads` and `writes` on creation. Each item looks like `{"kind":"path","type":"file","path":"src/index.ts"}`. Use `directory` for a subtree. Shared reads can run together. A read normally consumes planned output. Add `"version":"current"` to a read when it must precede pending writes. The graph derives these prerequisites in `resourceBlockedBy`. Use `blocked_by` for additional ordering and `parent_task_id` to record the source of a subtask.
 
-Use `team_task_update` with `edit` to replace a list, omit it to preserve it or pass `[]` to clear it. Wait for success before accessing new resources. If work must wait for a pending producer, stop safely and use `yield` with the revised lists and handoff in `output`. This releases the assignment for redispatch.
+Select a particular output with `"producer":"task-1"` or `"version":1` on a read. Call `team_resource_get` with `{"id":"path:src/index.ts"}` for the version and writer IDs. Check `versionIssues` before replanning an unavailable input. See [resource ordering](../agent-team/README.md#resource-graph).
+
+With `team_task_update`, `edit` replaces a list, omission preserves it and `[]` clears it. A Worker waits automatically for contested access and gives up its execution slot. Set `wait_for_resources: false` for an immediate conflict when negotiating. Use `yield` with revised declarations and handoff `output` to give up the entire assignment.
+
+Local `read`, `read_image`, `write`, `edit`, `apply_patch` and `str_replace_editor` acquire missing paths before accessing content. A patch requests every path together. `glob`, `grep` and directory views release extra reads at the end of the call. Search a narrow path to keep unrelated writers running. Check the updated grant or `team_task_get` for the latest revision. An unassigned Lead can inspect paths without active writers. Claim a task before making changes.
 
 The `team:grant` runtime context gives a scheduled worker its own `task_id`, `expected_revision`, `reads` and `writes` for the first active revision. It is absent during dispatch, after edits or completion and when the task carries a handoff. Use `team_task_get` if the grant is absent or stale. Task updates always check the revision.
 
@@ -72,7 +76,7 @@ For a `resource_hold_review` event, `team_graph` shows who holds the resource an
 
 Compare `gainedReady`, `lostReady` and `cyclicTasks` with `team_graph_plan`. By default, preview simulates an active task yielding. Set `keep_running: true` on an in-progress task in `changes` to simulate its owner releasing part of a grant and continuing. For example, after publishing a stable module, the owner could keep writing tests while others consume the module. Ask the owner to stop accessing the released resource before narrowing its declaration with `edit`. Only the Lead can submit `apply: true`, and only for pending tasks without `keep_running`.
 
-Count `retryableEdits` separately from newly ready tasks. These workers already occupy slots and can retry their edits once the blockers release access. Check `reblockedEdits` for the cost to other workers. A preview reserves no access.
+`retryableEdits` counts outstanding requests separately from newly ready tasks. Suspended Workers automatically retry when blockers release access. `reblockedEdits` shows the cost to other Workers. A preview reserves no access.
 
 ### What success and failure look like
 
@@ -102,6 +106,7 @@ The adapter is built on four commitments:
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry, removed-key rejection, Team policy and per-Agent Team tools |
+| [`src/file-access.ts`](src/file-access.ts) | Resolve workspace targets, acquire grants and report committed file mutations |
 
 ### Policy and tools
 
@@ -141,15 +146,15 @@ Every Team member's system prompt carries one `team:policy` section; the Lead an
 ```markdown
 Agent Teams is available in this session. Default to parallel execution. Honor the user's scope, limits and requests for extra caution.
 
-Anyone can publish work immediately with team_task_create. Split implementation, tests, docs and verification by deliverable. Issue one call per distinct task in the same response. Include acceptance criteria and applicable user constraints on tools, scope and paths. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
+Anyone can publish work immediately with team_task_create. Split by deliverable. Issue one call per distinct task in the same response. Keep briefs short. Include acceptance criteria and applicable user constraints on tools, scope and paths. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
 
-Declare narrow workspace-relative files or directories in reads and writes, including script outputs. Use [] for none. Shared paths are fine. Readers share access and the scheduler orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
+Declare narrow workspace-relative files or directories in reads and writes, including script outputs. Use [] for none. Readers share access. The scheduler orders producers before consumers and serializes overlapping writes. For a specific input, set producer to its task id or version to its exact number. Check team_resource_get for the latest version and writer. If the input was replaced, replan before reading it. Reserve blocked_by for other prerequisites.
 
-As Lead, when outputs and paths are clear, publish tasks in your first response. Leave input inspection to the owners. If scope is uncertain, run discovery alongside known work. Start dispatch once with team_schedule_start, a goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. At each decision, publish newly independent work.
+As Lead, when outputs and paths are clear, publish tasks in your first response. Leave input inspection to the owners. Otherwise run discovery alongside known work. Start once with team_schedule_start and a concise goal. Add plan milestones only for useful decisions. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. At each decision, publish newly independent work.
 
 For a major plan change, pause dispatch with team_schedule_pause if affected tasks could start. Keep running owners in control of their access. Use team_task_update to redirect explicit dependencies and delete obsolete pending tasks. Publish replacements. Preview pending read/write changes together with team_graph_plan, then apply with current revisions and resume with team_schedule_resume and the revised plan. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
 
-Workers use the paths and grants from team_task_get directly. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. Drop reads after last use. Publish stable outputs before releasing writes. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
+Workers use the matching Team grant directly. If missing or stale, get the current assignment with team_task_get. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Local file tools request extra paths automatically and wait for access. Declare script inputs and outputs before running commands. Drop reads after last use. Publish stable outputs before releasing writes. Use the latest task revision after grant changes. Negotiate explicit conflicts via send_message before escalating. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
 ```
 
 #### Token effect
@@ -180,7 +185,7 @@ The Lead also receives dispatch controls, so its tool list differs from a worker
 
 These limits describe what the policy and tools cannot guarantee for a team. They are current package constraints, not a comparison with other collaboration surfaces.
 
-- **Prompt policy is coordination, not confinement** — it cannot stop Bash or external processes from writing overlapping files.
+- **External processes** — Shell commands, generators and remote hosts require explicit resource declarations. The plugin cannot observe their individual reads or writes.
 - **Task authority needs a live root** — tool availability does not guarantee that the caller’s root remains available when an operation executes.
 - **No Web controls** — browser task-board presentation is outside this runtime package.
 

@@ -70,8 +70,49 @@ export type TeamResource = {
   [K in keyof TeamResourceKindMap]: { kind: K } & TeamResourceKindMap[K]
 }[keyof TeamResourceKindMap]
 
-/** Reads consume planned output by default. A current read precedes overlapping pending writes. */
-export type TeamResourceRead = TeamResource & { version?: 'current' }
+/** Choose one producer or an exact workspace version. Omit both for the last planned output. */
+export type TeamResourceRead = TeamResource & { version?: 'current' | number; producer?: TeamTaskId }
+
+/** A committed write advances this resource independently of the owning task's revision. */
+export interface TeamResourceWrite {
+  resource: TeamResource
+  version: number
+  /** Deletion advances the version but leaves no readable output. */
+  deleted?: true
+}
+
+/** A tool's complete access set, checked together before it can touch files. */
+export interface TeamAccessRequest {
+  reads: readonly TeamResourceRead[]
+  writes: readonly TeamResource[]
+  /** For discovery tools, read the current tree and release any extra reads when the call ends. */
+  scan?: boolean
+}
+
+/** Admission for one tool call. Settle with the actual mutations, even after partial failure. */
+export interface TeamAccessLease {
+  /** When access changed, contains the latest grant after settlement. */
+  readonly grant?: TeamTaskGrant
+  /** Record successful mutations in commit order and end the operation.
+   * @param writes - confirmed publications, empty for a read or rejected write.
+   * @returns completion after the Lead log is flushed.
+   */
+  finish(writes: readonly Omit<TeamResourceWrite, 'version'>[]): Promise<void>
+}
+
+/** Most recent write of one task to a particular resource. */
+export interface TeamProduct extends TeamResourceWrite {
+  taskId: TeamTaskId
+  previousWriterTaskId?: TeamTaskId
+}
+
+/** A requested product that the live workspace cannot supply. */
+export interface TeamVersionIssue {
+  resource: TeamResourceId
+  version: number
+  lastWriterTaskId?: TeamTaskId
+  reason: 'superseded' | 'missing' | 'deleted'
+}
 
 /** Stable Team resource identity. */
 export type TeamResourceId = Branded<'TeamResourceId'>
@@ -80,6 +121,11 @@ export type TeamResourceId = Branded<'TeamResourceId'>
 export interface TeamResourceView {
   id: TeamResourceId
   resource: TeamResource
+  /** Zero before the first successful write observed on this board. */
+  version: number
+  lastWriterTaskId?: TeamTaskId
+  previousWriterTaskId?: TeamTaskId
+  deleted?: true
   readers: TeamTaskId[]
   writers: TeamTaskId[]
   waitingReaders: TeamTaskId[]
@@ -94,7 +140,7 @@ export interface TeamConflict {
   access: 'read' | 'write'
 }
 
-/** Access from an automatically dispatched task's first editable revision. */
+/** Granted access and its task revision at assignment or after a resource change. */
 export interface TeamTaskGrant {
   taskId: TeamTaskId
   revision: number
@@ -104,6 +150,8 @@ export interface TeamTaskGrant {
 
 /** Resource request that failed without changing the task revision. */
 export interface TeamResourceWait {
+  /** The access operation is waiting for a grant in the current worker. */
+  suspended?: true
   taskId: TeamTaskId
   revision: number
   reads: TeamResourceRead[]
@@ -164,6 +212,8 @@ export interface TeamGraphNode {
   cycle?: TeamTaskId
   access?: 'read' | 'current' | 'write'
   request?: 'read' | 'current' | 'write'
+  suspended?: true
+  versionIssues?: TeamVersionIssue[]
   /** Most pressing current resource hold in this query, while automatic review is enabled. */
   hold?: TeamGraphHold
 }
@@ -299,6 +349,11 @@ export interface TeamTaskSnapshot extends TaskDetails {
 
 /** Runtime-enriched task view returned to tools and hosts. */
 export interface TeamTaskView extends TaskDetails {
+  /** Latest observed product per resource, even after the task drops its grant. */
+  readonly products?: TeamResourceWrite[]
+  readonly suspended?: true
+  readonly requestedAccess?: { reads: TeamResourceRead[]; writes: TeamResource[] }
+  readonly versionIssues?: TeamVersionIssue[]
   readonly conflicts?: TeamConflict[]
   /** Unfinished resource prerequisites, derived from the live declarations. */
   readonly resourceBlockedBy?: TeamTaskId[]
@@ -409,6 +464,8 @@ export type TeamTaskAction =
 
 /** Compare-and-set mutation of one shared task. */
 export interface UpdateTeamTaskRequest {
+  /** Suspend a worker on an unsuccessful grant expansion. Omit for a nonblocking host edit. */
+  readonly waitForResources?: boolean
   readonly output?: string
   readonly phase?: string
   readonly taskId: TeamTaskId
@@ -429,8 +486,10 @@ declare module '@deepseek-ai/dsh-session/types' {
     'team/mode': { enabled: boolean }
     /** Historical teammate lifecycle value; new teammates are continuable entries in the Lead's subagent catalog. */
     'team/member': { version: 2; teamId: TeamId; member: TeamMemberSnapshot }
-    /** Pending access changes retain the previous grant until an explicit retry. */
+    /** Pending access changes retain the previous grant. Suspended workers retry automatically. */
     'team/resource-wait': { teamId: TeamId; request: TeamResourceWait }
+    /** Ordered, successful file mutations in a single tool call on the owning board. */
+    'team/resource-write': { teamId: TeamId; taskId: TeamTaskId; writes: TeamResourceWrite[] }
     /** Last scheduler report for the owning root. */
     'team/schedule': { teamId: TeamId; schedule: TeamSchedule }
     /** Whole shared-task value, stored only in the Team Lead Session. */

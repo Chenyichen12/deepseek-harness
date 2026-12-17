@@ -17,10 +17,13 @@ import type { ResourceReviewPolicy } from './graph/holds.ts'
 import { DependencyIndex } from './graph/dependencies.ts'
 import { resources } from './resources.ts'
 import { TeamTaskBoard } from './task-board.ts'
+import { TeamAccess } from './access.ts'
 import type { TeamTaskId } from './types.ts'
 import type {
   Config,
   CreateTeamTaskRequest,
+  TeamAccessLease,
+  TeamAccessRequest,
   TeamTaskGrant,
   TeamTaskView,
   TeamDiagnostics,
@@ -96,6 +99,7 @@ export class TeamService extends TypertRemoteService {
   private readonly defaultEnabled: boolean
   private journal!: TeamJournal
   private tasks!: TeamTaskBoard
+  private access!: TeamAccess
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'agentTeams')
@@ -129,6 +133,7 @@ export class TeamService extends TypertRemoteService {
     this.tasks = new TeamTaskBoard(ctx, this.journal, this.maxTasks, (root, signal) => {
       if (this.isEnabled(root)) this.schedulerFor(root).worker(signal)
     })
+    this.access = new TeamAccess(ctx, this.journal, this.tasks, root => this.schedulers.get(root)?.wake())
     ctx.on('subagent/end', ({ id }) => {
       for (const scheduler of this.schedulers.values()) {
         void scheduler.settled(id).catch((error: unknown) => { ctx.logger.warn('Team settlement failed: ' + String(error)) })
@@ -147,6 +152,7 @@ export class TeamService extends TypertRemoteService {
       this.schedulers.delete(agent)
     }, { global: true })
     ctx.effect(() => () => {
+      this.access.dispose()
       for (const scheduler of this.schedulers.values()) scheduler.dispose()
       this.schedulers.clear()
     })
@@ -195,7 +201,10 @@ export class TeamService extends TypertRemoteService {
     if (root !== agent) throw new TeamError('change Team mode from the root Session', 'TEAM_LEAD_REQUIRED')
     signal?.throwIfAborted()
     if (!enabled) this.schedulers.get(root)?.pause()
-    if (this.isEnabled(root) !== enabled) root.session.append('team/mode', { enabled })
+    if (this.isEnabled(root) !== enabled) {
+      root.session.append('team/mode', { enabled })
+      this.journal.notify(root)
+    }
     await this.ctx.sessions.flush(root.session)
   }
 
@@ -264,12 +273,26 @@ export class TeamService extends TypertRemoteService {
    */
   async updateTask(caller: Agent, request: UpdateTeamTaskRequest, signal?: AbortSignal): Promise<TeamTaskView> {
     const root = this.ctx.subagents.rootOf(caller)
+    if (request.waitForResources) return this.access.edit(caller, root, request, signal)
     try {
       return await this.tasks.update(caller, root, request, signal)
     } finally {
       // Denied edits can also commit a resource wait.
       this.schedulers.get(root)?.wake()
     }
+  }
+
+  /** Acquire all paths of an operation before allowing it to run.
+   * @param caller - exact live member performing the operation.
+   * @param request - canonical workspace files and directories to access together.
+   * @param signal - operation cancellation while waiting for access or execution capacity.
+   * @returns a lease to finish even on failure, including for an unassigned Lead reading a free path.
+   */
+  async beginAccess(caller: Agent, request: TeamAccessRequest, signal: AbortSignal): Promise<TeamAccessLease> {
+    const root = this.ctx.subagents.rootOf(caller)
+    const assignment = this.journal.state(root).tasks.find(t => t.ownerId === caller.id && t.status === 'dispatching')
+    if (assignment) await this.schedulers.get(root)?.accept(caller, assignment.id)
+    return this.access.begin(caller, root, request, signal)
   }
 
   /** Inspect the live resource-derived order without reserving work.
@@ -302,7 +325,7 @@ export class TeamService extends TypertRemoteService {
   listResources(caller: Agent): TeamResourceView[] {
     if (!this.isEnabled(caller)) throw new TeamError('Enable Agent Teams first', 'TEAM_DISABLED')
     const state = this.journal.state(this.ctx.subagents.rootOf(caller))
-    return resources(new DependencyIndex(state.tasks, state.waits), state.waits)
+    return resources(new DependencyIndex(state.tasks, state.waits, state.products), state.waits)
   }
 
   /** Wait for a decision event or new Lead input without polling.

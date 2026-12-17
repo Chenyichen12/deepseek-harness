@@ -1,4 +1,4 @@
-/** Raw audit projection; the translator's native Loader tests own billing and model dispatch evidence. */
+/** SDK event and notification projections for translation and Team resources. */
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { expect, it, vi } from 'vitest'
@@ -11,7 +11,7 @@ import type {} from '@deepseek-ai/dsh-experimental-translator/types'
 import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createProcessDeepSeekHarness } from '../src/api.ts'
 
-const expectedPath = fileURLToPath(new URL('./expected/cot-translation-projection.json', import.meta.url))
+const translationPath = fileURLToPath(new URL('./expected/cot-translation-projection.json', import.meta.url))
 const fakeRuntime = fileURLToPath(new URL('./fake-runtime.ts', import.meta.url))
 
 function isTranslationAudit(value: unknown): value is { type: 'plugin:translator/request' | 'plugin:translator/result' } {
@@ -20,7 +20,7 @@ function isTranslationAudit(value: unknown): value is { type: 'plugin:translator
 }
 
 it('preserves common translation requests and results in SDK events without replacing the main response', async () => {
-  const expected = JSON.parse(await readFile(expectedPath, 'utf8')) as {
+  const expected = JSON.parse(await readFile(translationPath, 'utf8')) as {
     finalResponse: string
     auditEvents: Record<string, unknown>[]
   }
@@ -53,6 +53,23 @@ it('preserves common translation requests and results in SDK events without repl
     await ctx.fiber.dispose()
   }
   expect(records).toEqual(expected.auditEvents)
+  await verifyProjection(translationPath, records, isTranslationAudit)
+})
+
+it('delivers a suspended read and the producer’s version through SDK events and notifications', async () => {
+  const path = fileURLToPath(new URL('./expected/team-resource-projection.json', import.meta.url))
+  const file = { kind: 'path', type: 'file', path: 'result.txt' }
+  await verifyProjection(path, [
+    { type: 'team/resource-wait', data: { teamId: 'sdk-audit', request: {
+      taskId: 'task-2', revision: 3, suspended: true, reads: [{ ...file, producer: 'task-1' }], writes: [],
+    } } },
+    { type: 'team/resource-write', data: { teamId: 'sdk-audit', taskId: 'task-1', writes: [{ resource: file, version: 1 }] } },
+  ], value => typeof value === 'object' && value !== null && 'type' in value &&
+    (value.type === 'team/resource-wait' || value.type === 'team/resource-write'))
+})
+
+async function verifyProjection(path: string, records: readonly object[], matches: (value: unknown) => boolean) {
+  const expected = JSON.parse(await readFile(path, 'utf8')) as { finalResponse: string }
   const harness = createProcessDeepSeekHarness({
     command: process.execPath, args: [fakeRuntime],
     environment: () => ({ ...process.env, FAKE_TEXT: expected.finalResponse, FAKE_SESSION_EVENTS: JSON.stringify(records) }),
@@ -62,9 +79,9 @@ it('preserves common translation requests and results in SDK events without repl
     const result = await harness.run([{ type: 'text', text: 'Keep the original response.' }])
     const projection = {
       finalResponse: result.finalResponse,
-      auditEvents: result.events.filter(isTranslationAudit),
+      auditEvents: result.events.filter(matches),
       auditNotifications: result.notifications.filter(notification => notification.method === 'session.event'
-        && isTranslationAudit(notification.params.event)).map((notification) => {
+        && matches(notification.params.event)).map((notification) => {
         if (notification.method !== 'session.event') throw new Error('Expected a Session event notification')
         expect(notification.params.sessionId).toBe(result.sessionId)
         return { method: notification.method, event: notification.params.event }
@@ -72,7 +89,7 @@ it('preserves common translation requests and results in SDK events without repl
       assistantTexts: result.events.filter(event => event.type === 'assistant/message')
         .flatMap(event => event.data.message.content.flatMap(block => block.type === 'text' ? [block.text] : [])),
     }
-    expect(projection).toEqual(JSON.parse(await readFile(expectedPath, 'utf8')))
+    expect(projection).toEqual(expected)
     expect(projection.auditEvents).toHaveLength(2)
     for (const event of projection.auditEvents) {
       expect(event).not.toHaveProperty('surfaceOp')
@@ -81,4 +98,4 @@ it('preserves common translation requests and results in SDK events without repl
   } finally {
     await harness.close()
   }
-})
+}

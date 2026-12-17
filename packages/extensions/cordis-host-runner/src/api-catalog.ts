@@ -413,6 +413,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['TEAM_TASK_BLOCKED if the Lead tries to change a running worker\'s grants or take its assignment away.', 'TEAM_TASK_PERSISTENCE_UNCONFIRMED when the task is visible but durability is unknown; read it before retrying.'],
       },
       {
+        signature: 'async beginAccess(caller: Agent, request: TeamAccessRequest, signal: AbortSignal): Promise<TeamAccessLease>',
+        description: 'Acquire all paths of an operation before allowing it to run.',
+        parameters: [{ name: 'caller', description: 'exact live member performing the operation.' }, { name: 'request', description: 'canonical workspace files and directories to access together.' }, { name: 'signal', description: 'operation cancellation while waiting for access or execution capacity.' }],
+        returns: 'a lease to finish even on failure, including for an unassigned Lead reading a free path.',
+      },
+      {
         signature: 'graph(caller: Agent, query: TeamGraphQuery = {}): TeamGraphView',
         description: 'Inspect the live resource-derived order without reserving work.',
         parameters: [{ name: 'caller', description: 'live member of the enabled Team.' }, { name: 'query', description: 'optional task or resource focus and page, defaulting to the first board page.' }],
@@ -13357,6 +13363,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type TableValueOf<S extends DomainSpec, N extends keyof S[\'tables\']> = S[\'tables\'][N] extends DomainTableSpec<string, infer V> ? V : never;',
   },
   {
+    name: 'TeamAccessLease',
+    declaration: 'export interface TeamAccessLease {\n    readonly grant?: TeamTaskGrant;\n    finish(writes: readonly Omit<TeamResourceWrite, \'version\'>[]): Promise<void>;\n}',
+  },
+  {
+    name: 'TeamAccessRequest',
+    declaration: 'export interface TeamAccessRequest {\n    reads: readonly TeamResourceRead[];\n    writes: readonly TeamResource[];\n    scan?: boolean;\n}',
+  },
+  {
     name: 'TeamConflict',
     declaration: 'export interface TeamConflict {\n    resource: TeamResourceId;\n    taskId: TeamTaskId;\n    owner: string;\n    access: \'read\' | \'write\';\n}',
   },
@@ -13378,7 +13392,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'TeamGraphNode',
-    declaration: 'export interface TeamGraphNode {\n    id: TeamTaskId;\n    revision: number;\n    status: TeamTaskStatus;\n    owner?: string;\n    ready: boolean;\n    blockers: number;\n    dependents: number;\n    unlocks: number;\n    cycle?: TeamTaskId;\n    access?: \'read\' | \'current\' | \'write\';\n    request?: \'read\' | \'current\' | \'write\';\n    hold?: TeamGraphHold;\n}',
+    declaration: 'export interface TeamGraphNode {\n    id: TeamTaskId;\n    revision: number;\n    status: TeamTaskStatus;\n    owner?: string;\n    ready: boolean;\n    blockers: number;\n    dependents: number;\n    unlocks: number;\n    cycle?: TeamTaskId;\n    access?: \'read\' | \'current\' | \'write\';\n    request?: \'read\' | \'current\' | \'write\';\n    suspended?: true;\n    versionIssues?: TeamVersionIssue[];\n    hold?: TeamGraphHold;\n}',
   },
   {
     name: 'TeamGraphPlan',
@@ -13454,11 +13468,15 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'TeamResourceRead',
-    declaration: 'export type TeamResourceRead = TeamResource & {\n    version?: \'current\';\n};',
+    declaration: 'export type TeamResourceRead = TeamResource & {\n    version?: \'current\' | number;\n    producer?: TeamTaskId;\n};',
   },
   {
     name: 'TeamResourceView',
-    declaration: 'export interface TeamResourceView {\n    id: TeamResourceId;\n    resource: TeamResource;\n    readers: TeamTaskId[];\n    writers: TeamTaskId[];\n    waitingReaders: TeamTaskId[];\n    waitingWriters: TeamTaskId[];\n}',
+    declaration: 'export interface TeamResourceView {\n    id: TeamResourceId;\n    resource: TeamResource;\n    version: number;\n    lastWriterTaskId?: TeamTaskId;\n    previousWriterTaskId?: TeamTaskId;\n    deleted?: true;\n    readers: TeamTaskId[];\n    writers: TeamTaskId[];\n    waitingReaders: TeamTaskId[];\n    waitingWriters: TeamTaskId[];\n}',
+  },
+  {
+    name: 'TeamResourceWrite',
+    declaration: 'export interface TeamResourceWrite {\n    resource: TeamResource;\n    version: number;\n    deleted?: true;\n}',
   },
   {
     name: 'TeamSchedule',
@@ -13486,7 +13504,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'TeamTaskView',
-    declaration: 'export interface TeamTaskView extends TaskDetails {\n    readonly conflicts?: TeamConflict[];\n    readonly resourceBlockedBy?: TeamTaskId[];\n    readonly id: TeamTaskId;\n    readonly revision: number;\n    readonly subject: string;\n    readonly description: string;\n    readonly status: TeamTaskStatus;\n    readonly blockedBy: TeamTaskId[];\n    readonly writeScopes: string[];\n    readonly ownerId?: SessionId;\n    readonly ownerName?: string;\n    readonly ready: boolean;\n    readonly writeScopeWarnings: string[];\n}',
+    declaration: 'export interface TeamTaskView extends TaskDetails {\n    readonly products?: TeamResourceWrite[];\n    readonly suspended?: true;\n    readonly requestedAccess?: {\n        reads: TeamResourceRead[];\n        writes: TeamResource[];\n    };\n    readonly versionIssues?: TeamVersionIssue[];\n    readonly conflicts?: TeamConflict[];\n    readonly resourceBlockedBy?: TeamTaskId[];\n    readonly id: TeamTaskId;\n    readonly revision: number;\n    readonly subject: string;\n    readonly description: string;\n    readonly status: TeamTaskStatus;\n    readonly blockedBy: TeamTaskId[];\n    readonly writeScopes: string[];\n    readonly ownerId?: SessionId;\n    readonly ownerName?: string;\n    readonly ready: boolean;\n    readonly writeScopeWarnings: string[];\n}',
+  },
+  {
+    name: 'TeamVersionIssue',
+    declaration: 'export interface TeamVersionIssue {\n    resource: TeamResourceId;\n    version: number;\n    lastWriterTaskId?: TeamTaskId;\n    reason: \'superseded\' | \'missing\' | \'deleted\';\n}',
   },
   {
     name: 'TerminalBackend',
@@ -14066,7 +14088,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'UpdateTeamTaskRequest',
-    declaration: 'export interface UpdateTeamTaskRequest {\n    readonly output?: string;\n    readonly phase?: string;\n    readonly taskId: TeamTaskId;\n    readonly expectedRevision: number;\n    readonly action: TeamTaskAction;\n    readonly subject?: string;\n    readonly description?: string;\n    readonly blockedBy?: readonly TeamTaskId[];\n    readonly reads?: readonly TeamResourceRead[];\n    readonly writes?: readonly TeamResource[];\n    readonly writeScopes?: readonly string[];\n    readonly owner?: SessionId;\n}',
+    declaration: 'export interface UpdateTeamTaskRequest {\n    readonly waitForResources?: boolean;\n    readonly output?: string;\n    readonly phase?: string;\n    readonly taskId: TeamTaskId;\n    readonly expectedRevision: number;\n    readonly action: TeamTaskAction;\n    readonly subject?: string;\n    readonly description?: string;\n    readonly blockedBy?: readonly TeamTaskId[];\n    readonly reads?: readonly TeamResourceRead[];\n    readonly writes?: readonly TeamResource[];\n    readonly writeScopes?: readonly string[];\n    readonly owner?: SessionId;\n}',
   },
   {
     name: 'UpstreamSkillSelection',

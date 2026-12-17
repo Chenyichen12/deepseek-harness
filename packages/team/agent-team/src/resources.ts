@@ -10,14 +10,24 @@ export interface TeamResourceDefinition<R extends TeamResource> {
   normalize: (resource: R) => R
   key: (resource: R) => string
   contains: (parent: R, child: R) => boolean
+  /** Containers whose products advance with a child mutation, outermost first. */
+  parents: (resource: R) => R[]
 }
 
 const definitions = {
   path: {
-    normalize: resource => ({ kind: resource.kind, type: resource.type, path: writeScope(resource.path) }),
+    normalize: resource => ({ kind: resource.kind, type: resource.type,
+      path: resource.type === 'directory' && resource.path === '.' ? '.' : writeScope(resource.path) }),
     key: resource => resource.path,
     contains: (parent, child) => parent.path === child.path ||
-      (parent.type === 'directory' && child.path.startsWith(parent.path + '/')),
+      (parent.type === 'directory' && (parent.path === '.' || child.path.startsWith(parent.path + '/'))),
+    parents: (resource) => {
+      const directories: TeamResource[] = []
+      for (let i = resource.path.indexOf('/'); i !== -1; i = resource.path.indexOf('/', i + 1)) {
+        directories.push({ kind: resource.kind, path: resource.path.slice(0, i), type: 'directory' })
+      }
+      return directories
+    },
   },
 } satisfies { [K in TeamResource['kind']]: TeamResourceDefinition<Extract<TeamResource, { kind: K }>> }
 
@@ -67,18 +77,26 @@ export function access(task: { reads?: readonly TeamResourceRead[]; writes?: rea
     const map = new Map<TeamResourceId, TeamResourceRead>()
     for (const item of items) {
       const value: TeamResourceRead = normalize(item)
+      if (value.path === '.' && (!reading || item.version !== 'current')) {
+        throw new TeamError('The workspace root permits current directory scans only.', 'TEAM_INVALID_WRITE_SCOPE')
+      }
       const id = resourceId(value)
       const previous = map.get(id)
-      if ((!reading && item.version !== undefined) || (previous && previous.version !== item.version)) {
-        throw new TeamError('Specify a single version per read and omit version on writes', 'TEAM_INVALID_ARGUMENT')
+      if ((!reading && (item.version !== undefined || item.producer !== undefined)) ||
+        (item.producer !== undefined && item.version !== undefined) ||
+        (item.version !== undefined && item.version !== 'current' && (!Number.isSafeInteger(item.version) || item.version < 0)) ||
+        (previous && (previous.version !== item.version || previous.producer !== item.producer))) {
+        throw new TeamError('Specify a single version per read or one producer. Omit both on writes.', 'TEAM_INVALID_ARGUMENT')
       }
-      if (item.version) value.version = item.version
+      if (item.version !== undefined) value.version = item.version
+      if (item.producer !== undefined) value.producer = item.producer
       if (previous?.type !== 'directory') map.set(id, value)
     }
     return [...map.values()]
   }
   const writes = unique(task.writes ?? (task.writeScopes ?? []).map(path => ({ kind: 'path', type: 'directory', path })), false)
-  const reads = unique(task.reads ?? [], true).filter(r => !writes.some(w => w.path === r.path && (w.type === 'directory' || r.type === 'file')))
+  const reads = unique(task.reads ?? [], true).filter(r => r.producer !== undefined || typeof r.version === 'number' ||
+    !writes.some(w => w.path === r.path && (w.type === 'directory' || r.type === 'file')))
   return { reads, writes }
 }
 
@@ -109,11 +127,17 @@ export function targets(task: TeamTaskSnapshot): ReturnType<typeof access> {
  * @returns keys of its strict parent directories.
  */
 export function ancestors(resource: TeamResource): TeamResourceId[] {
-  const ids: TeamResourceId[] = []
-  for (let i = resource.path.indexOf('/'); i !== -1; i = resource.path.indexOf('/', i + 1)) {
-    ids.push(resourceId({ ...resource, path: resource.path.slice(0, i), type: 'directory' }))
-  }
-  return ids
+  if (resource.path === '.') return []
+  // The workspace root is a scan scope. Only named directories are publishable products.
+  return [resourceId({ kind: 'path', path: '.', type: 'directory' }), ...ancestorResources(resource).map(resourceId)]
+}
+
+/** Return the enclosing directories whose contents change with this file.
+ * @param resource - canonical path.
+ * @returns ancestors in order from the outermost directory.
+ */
+export function ancestorResources(resource: TeamResource): TeamResource[] {
+  return definitions[resource.kind].parents(resource)
 }
 
 interface IndexedTask {
@@ -300,16 +324,27 @@ export function conflicts(task: TeamTaskSnapshot, holders: readonly TeamTaskSnap
  */
 export function resources(graph: DependencyIndex, waits: readonly TeamResourceWait[] = []): TeamResourceView[] {
   const rows = new Map<TeamResourceId, TeamResourceView>()
+  const rowFor = (resource: TeamResource): TeamResourceView => {
+    const id = resourceId(resource)
+    let row = rows.get(id)
+    if (!row) {
+      const head = graph.products.head(resource)
+      row = {
+        id, resource: normalize(resource), readers: [], writers: [], waitingReaders: [], waitingWriters: [],
+        version: head?.version ?? 0, ...(head && { lastWriterTaskId: head.taskId }),
+        ...(head?.previousWriterTaskId && { previousWriterTaskId: head.previousWriterTaskId }),
+        ...(head?.deleted && { deleted: head.deleted }),
+      }
+      rows.set(id, row)
+    }
+    if (resource.type === 'directory') row.resource = normalize(resource)
+    return row
+  }
   for (const task of graph.byId.values()) {
     if (task.status === 'deleted') continue
     const { reads, writes } = targets(task)
     for (const resource of [...reads, ...writes]) {
-      const id = resourceId(resource)
-      const row: TeamResourceView = rows.get(id) ?? {
-        id, resource: normalize(resource), readers: [], writers: [], waitingReaders: [], waitingWriters: [],
-      }
-      if (resource.type === 'directory') row.resource = normalize(resource)
-      rows.set(id, row)
+      const row = rowFor(resource)
       const write = writes.includes(resource)
       if (task.status === 'pending') (write ? row.waitingWriters : row.waitingReaders).push(task.id)
     }
@@ -321,14 +356,12 @@ export function resources(graph: DependencyIndex, waits: readonly TeamResourceWa
     for (const resource of [...wait.reads, ...wait.writes]) {
       const id = resourceId(resource)
       if (!blocked.some(c => c.resource === id)) continue
-      const row: TeamResourceView = rows.get(id) ?? {
-        id, resource: normalize(resource), readers: [], writers: [], waitingReaders: [], waitingWriters: [],
-      }
-      rows.set(id, row)
+      const row = rowFor(resource)
       const queue = wait.writes.includes(resource) ? row.waitingWriters : row.waitingReaders
       queue.push(task.id)
     }
   }
+  for (const product of graph.products.heads()) rowFor(product.resource)
   for (const row of rows.values()) {
     row.writers = graph.holders.overlapping(row.resource, 'write').map(task => task.id)
     const writers = new Set(row.writers)

@@ -72,9 +72,10 @@
 | `event:team/message/delivered` | event | `48f9c19417a1abbedfa59f4667bba36b93ac2db407adf5e84cb3ba0de30942cb` | [`{ type: "team/message/delivered" }`](#persistence-type-sha256-48f9c19417a1abbedfa59f4667bba36b93ac2db407adf5e84cb3ba0de30942cb) |
 | `event:team/message/queued` | event | `21fb6a90d5068f6a0003b7ab316ed2f56342477146a65c00db0f13c4d8df667d` | [`{ type: "team/message/queued" }`](#persistence-type-sha256-21fb6a90d5068f6a0003b7ab316ed2f56342477146a65c00db0f13c4d8df667d) |
 | `event:team/mode` | event | `920d87e22b7409bcc7224f8b1dc7f5101c33574c75627c65baab12b85cc96e75` | [`{ type: "team/mode" }`](#persistence-type-sha256-920d87e22b7409bcc7224f8b1dc7f5101c33574c75627c65baab12b85cc96e75) |
-| `event:team/resource-wait` | event | `1c313ebccfe115c233a7812a639597b53ba6aa1588c68d7b773210f2e62219d4` | [`{ type: "team/resource-wait" }`](#persistence-type-sha256-1c313ebccfe115c233a7812a639597b53ba6aa1588c68d7b773210f2e62219d4) |
+| `event:team/resource-wait` | event | `41a2f3cbf1207ceab8bd59938f9e98e9217cb46479e5efee8885753c67dbdb49` | [`{ type: "team/resource-wait" }`](#persistence-type-sha256-41a2f3cbf1207ceab8bd59938f9e98e9217cb46479e5efee8885753c67dbdb49) |
+| `event:team/resource-write` | event | `493f4d0c878a22d7e2f6d705ded55b6378de1e3fcadf226f8bea4fcbd512aef6` | [`{ type: "team/resource-write" }`](#persistence-type-sha256-493f4d0c878a22d7e2f6d705ded55b6378de1e3fcadf226f8bea4fcbd512aef6) |
 | `event:team/schedule` | event | `65c46d9ae8c2bfa252f8a6b0d4e586b08c47b5241e4083428d91b5f4a7106a97` | [`{ type: "team/schedule" }`](#persistence-type-sha256-65c46d9ae8c2bfa252f8a6b0d4e586b08c47b5241e4083428d91b5f4a7106a97) |
-| `event:team/task` | event | `b122b2788420b4c23438095ad6f0881b81c1b2cc3f498b1b6df3f6de10d5e08b` | [`{ type: "team/task" }`](#persistence-type-sha256-b122b2788420b4c23438095ad6f0881b81c1b2cc3f498b1b6df3f6de10d5e08b) |
+| `event:team/task` | event | `ed94c82185f3fbf93a085ab6cbf6fff1f125412e09772ba2fd1f4a8ab4b25898` | [`{ type: "team/task" }`](#persistence-type-sha256-ed94c82185f3fbf93a085ab6cbf6fff1f125412e09772ba2fd1f4a8ab4b25898) |
 | `event:todo/write` | event | `b978cff734e62143eb56c9125423ec275405eda969802d42aaf73ecb987d3b26` | [`{ type: "todo/write" }`](#persistence-type-sha256-b978cff734e62143eb56c9125423ec275405eda969802d42aaf73ecb987d3b26) |
 | `event:tool-workflow/agent-end` | event | `babf9ee4d1af62bf6c3a8103737f7a5e4e78ce179be835ce05a38803e15884b7` | [`{ type: "tool-workflow/agent-end" }`](#persistence-type-sha256-babf9ee4d1af62bf6c3a8103737f7a5e4e78ce179be835ce05a38803e15884b7) |
 | `event:tool-workflow/agent-start` | event | `5f26a6c20b37632f8f57729d171c671def4683d994ac6257a8dffcd855101627` | [`{ type: "tool-workflow/agent-start" }`](#persistence-type-sha256-5f26a6c20b37632f8f57729d171c671def4683d994ac6257a8dffcd855101627) |
@@ -1080,8 +1081,21 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 #### `team/resource-wait` — log-only
 
 ```ts persistence-catalog
-/** Pending access changes retain the previous grant until an explicit retry. */
+/** Pending access changes retain the previous grant. Suspended workers retry automatically. */
 'team/resource-wait': { teamId: TeamId; request: TeamResourceWait }
+```
+
+类型：[TeamId](subsystems/agent-team.zh.md)
+
+来源：[`packages/team/agent-team/src/types.ts`](../packages/team/agent-team/src/types.ts)
+
+<a id="teamresource-write--log-only"></a>
+
+#### `team/resource-write` — log-only
+
+```ts persistence-catalog
+/** Ordered, successful file mutations in a single tool call on the owning board. */
+'team/resource-write': { teamId: TeamId; taskId: TeamTaskId; writes: TeamResourceWrite[] }
 ```
 
 类型：[TeamId](subsystems/agent-team.zh.md)
@@ -2979,6 +2993,14 @@ SHA-256: `d8a476d2c6fd30df6ec0e799f91716d1518c780d23b4121dce545abfcfb7c5a5`
 SHA-256: `ccf5ba898300c6afb745a5eac91cbc7caa86a1539760a2dedbb4655fe0055f8f`
 
 `"team/resource-wait"`
+
+<a id="persistence-type-sha256-f504d9c85f9a81916ceb455e19d2a9f622bc3c398f35fea9035750fa89531a6b"></a>
+
+### `"team/resource-write"`
+
+SHA-256: `f504d9c85f9a81916ceb455e19d2a9f622bc3c398f35fea9035750fa89531a6b`
+
+`"team/resource-write"`
 
 <a id="persistence-type-sha256-da55d9392a8adec29e61b1af3844f9015a93e113ac1e9e4a17dcf8fa752d6887"></a>
 
@@ -5481,7 +5503,7 @@ SHA-256: `9969c23de34a196913c5b7ee7c5f04f2334f6f3020af21697dc015dfdb9e3284`
 | `path` | 必需 | `string` |
 | `type` | 必需 | [`union (2 variants)`](#persistence-type-sha256-c0ec22a027f7cf828d69df71b82d7a4260a3358b6f0166eae1fe6561c6ef0764) |
 
-<a id="persistence-type-sha256-5525d91cef2337ce63b5d9e409877bcbc8cebc0f4b8acd1e8209dfb34fbaabae"></a>
+<a id="persistence-type-sha256-7ab47312affa9810ac22b3897123000b890582c0d24ea12768661fc6c174ace3"></a>
 
 <a id="persistence-type-packagesteamagent-teamsrctypeststeamresourceread"></a>
 
@@ -5489,7 +5511,7 @@ SHA-256: `9969c23de34a196913c5b7ee7c5f04f2334f6f3020af21697dc015dfdb9e3284`
 
 ### `TeamResourceRead`
 
-SHA-256: `5525d91cef2337ce63b5d9e409877bcbc8cebc0f4b8acd1e8209dfb34fbaabae`
+SHA-256: `7ab47312affa9810ac22b3897123000b890582c0d24ea12768661fc6c174ace3`
 
 来源：[`packages/team/agent-team/src/types.ts`](../packages/team/agent-team/src/types.ts)
 
@@ -5497,18 +5519,19 @@ SHA-256: `5525d91cef2337ce63b5d9e409877bcbc8cebc0f4b8acd1e8209dfb34fbaabae`
 |---|---|---|
 | `kind` | 必需 | `"path"` |
 | `path` | 必需 | `string` |
+| `producer` | 可选 | `string` |
 | `type` | 必需 | [`union (2 variants)`](#persistence-type-sha256-c0ec22a027f7cf828d69df71b82d7a4260a3358b6f0166eae1fe6561c6ef0764) |
-| `version` | 可选 | `"current"` |
+| `version` | 可选 | [`union (2 variants)`](#persistence-type-sha256-8848c48b2cb49ecc6792bcc91ac7898d1bda437141030d993022a0610d0b5d75) |
 
-<a id="persistence-type-sha256-d4a3c1b6a6f20f0ba7b49010c28dcfb85ec9f0c485644b0de63fcec63e155b5c"></a>
+<a id="persistence-type-sha256-342fe66089dbe6b8d30b2581c4ff0f2bf5b97205b948b5498c496908919c4cee"></a>
 
 ### `TeamResourceRead[]`
 
-SHA-256: `d4a3c1b6a6f20f0ba7b49010c28dcfb85ec9f0c485644b0de63fcec63e155b5c`
+SHA-256: `342fe66089dbe6b8d30b2581c4ff0f2bf5b97205b948b5498c496908919c4cee`
 
-[`TeamResourceRead`](#persistence-type-sha256-5525d91cef2337ce63b5d9e409877bcbc8cebc0f4b8acd1e8209dfb34fbaabae) 的数组。
+[`TeamResourceRead`](#persistence-type-sha256-7ab47312affa9810ac22b3897123000b890582c0d24ea12768661fc6c174ace3) 的数组。
 
-<a id="persistence-type-sha256-c4e3112eb3e9f0062b686d1a4f3bd0034ec446e6b9143d4960eb628c5a07d3be"></a>
+<a id="persistence-type-sha256-6435eae9419bf79757ca557fb53edc843a593ec3dd3356e84e5d485e147a3be0"></a>
 
 <a id="persistence-type-packagesteamagent-teamsrctypeststeamresourcewait"></a>
 
@@ -5516,16 +5539,43 @@ SHA-256: `d4a3c1b6a6f20f0ba7b49010c28dcfb85ec9f0c485644b0de63fcec63e155b5c`
 
 ### `TeamResourceWait`
 
-SHA-256: `c4e3112eb3e9f0062b686d1a4f3bd0034ec446e6b9143d4960eb628c5a07d3be`
+SHA-256: `6435eae9419bf79757ca557fb53edc843a593ec3dd3356e84e5d485e147a3be0`
 
 来源：[`packages/team/agent-team/src/types.ts`](../packages/team/agent-team/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
-| `reads` | 必需 | [`TeamResourceRead[]`](#persistence-type-sha256-d4a3c1b6a6f20f0ba7b49010c28dcfb85ec9f0c485644b0de63fcec63e155b5c) |
+| `reads` | 必需 | [`TeamResourceRead[]`](#persistence-type-sha256-342fe66089dbe6b8d30b2581c4ff0f2bf5b97205b948b5498c496908919c4cee) |
 | `revision` | 必需 | `number` |
+| `suspended` | 可选 | `true` |
 | `taskId` | 必需 | `string` |
 | `writes` | 必需 | [`TeamResource[]`](#persistence-type-sha256-b4d899d0eaeb4fa797c680b3aabd103000087d0497c31ada3c3ad7d52831a6f9) |
+
+<a id="persistence-type-sha256-cbfab195362554cde6272650125e6457601cee0ff839ac359fe0505ba87e0263"></a>
+
+<a id="persistence-type-packagesteamagent-teamsrctypeststeamresourcewrite"></a>
+
+<a id="persistence-type-teamresourcewrite"></a>
+
+### `TeamResourceWrite`
+
+SHA-256: `cbfab195362554cde6272650125e6457601cee0ff839ac359fe0505ba87e0263`
+
+来源：[`packages/team/agent-team/src/types.ts`](../packages/team/agent-team/src/types.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `deleted` | 可选 | `true` |
+| `resource` | 必需 | [`TeamResource`](#persistence-type-sha256-9969c23de34a196913c5b7ee7c5f04f2334f6f3020af21697dc015dfdb9e3284) |
+| `version` | 必需 | `number` |
+
+<a id="persistence-type-sha256-8585f5fd3e2161cbc1def4146d8876d074011e640962c805aeb7c64723f8bb5a"></a>
+
+### `TeamResourceWrite[]`
+
+SHA-256: `8585f5fd3e2161cbc1def4146d8876d074011e640962c805aeb7c64723f8bb5a`
+
+[`TeamResourceWrite`](#persistence-type-sha256-cbfab195362554cde6272650125e6457601cee0ff839ac359fe0505ba87e0263) 的数组。
 
 <a id="persistence-type-sha256-b4d899d0eaeb4fa797c680b3aabd103000087d0497c31ada3c3ad7d52831a6f9"></a>
 
@@ -5558,7 +5608,7 @@ SHA-256: `dc1e6612823fcb98adb64397235adda7e06040be89ea819fb50f2ebbbeb982e9`
 | `status` | 必需 | [`union (5 variants)`](#persistence-type-sha256-9cd018311eb76ef846f3c745cba0c5c60258e8a9c997194d1cd5a33c320b1f05) |
 | `writeHotspotThreshold` | 可选 | `number` |
 
-<a id="persistence-type-sha256-eb432a30ed3f720cb5992fdea22714f2bfe79a3f3a9494c681adc9f6282a86ef"></a>
+<a id="persistence-type-sha256-199e08123cbff5301e6ad041859ad04b1916031f9a584b3c54e52c92001b7c17"></a>
 
 <a id="persistence-type-packagesteamagent-teamsrctypeststeamtasksnapshot"></a>
 
@@ -5566,7 +5616,7 @@ SHA-256: `dc1e6612823fcb98adb64397235adda7e06040be89ea819fb50f2ebbbeb982e9`
 
 ### `TeamTaskSnapshot`
 
-SHA-256: `eb432a30ed3f720cb5992fdea22714f2bfe79a3f3a9494c681adc9f6282a86ef`
+SHA-256: `199e08123cbff5301e6ad041859ad04b1916031f9a584b3c54e52c92001b7c17`
 
 来源：[`packages/team/agent-team/src/types.ts`](../packages/team/agent-team/src/types.ts)
 
@@ -5582,7 +5632,7 @@ SHA-256: `eb432a30ed3f720cb5992fdea22714f2bfe79a3f3a9494c681adc9f6282a86ef`
 | `ownerName` | 可选 | `string` |
 | `parentTaskId` | 可选 | `string` |
 | `phase` | 可选 | `string` |
-| `reads` | 可选 | [`TeamResourceRead[]`](#persistence-type-sha256-d4a3c1b6a6f20f0ba7b49010c28dcfb85ec9f0c485644b0de63fcec63e155b5c) |
+| `reads` | 可选 | [`TeamResourceRead[]`](#persistence-type-sha256-342fe66089dbe6b8d30b2581c4ff0f2bf5b97205b948b5498c496908919c4cee) |
 | `revision` | 必需 | `number` |
 | `status` | 必需 | [`TeamTaskStatus`](#persistence-type-sha256-f416b013e906ccf28aaa0fca462a2f8049efc09d9c8714b4dcbbadcaea5842b2) |
 | `subject` | 必需 | `string` |
@@ -6228,6 +6278,17 @@ SHA-256: `824a4aad44a54e245c67196817d67946734a2dc0eee0b0b6834a5b2a6ef352ce`
 |---|---|---|---|
 | `owner` | 未声明 | 无 | [`{ kind: "owner" }`](#persistence-type-sha256-deebfc7c62177ea840f23c6362b8615bc78ffa93377dd5d243c04e541c413af5) |
 | `share-viewer` | 未声明 | `actor`: [`{ displayName?, providerId, subjectId, tenantId }`](#persistence-type-sha256-0a92c5bdfa06c2e2615b777728f3aa95f408d43b9012e7b754568311251db623); `shareId`: `string` | [`ShareViewerPrincipal`](#persistence-type-sha256-4d60dddaa65d3da8d4cd014d85ce3d2c2875664dd0433e331d8e9d395289686b) |
+
+<a id="persistence-type-sha256-8848c48b2cb49ecc6792bcc91ac7898d1bda437141030d993022a0610d0b5d75"></a>
+
+### `union (2 variants)`
+
+SHA-256: `8848c48b2cb49ecc6792bcc91ac7898d1bda437141030d993022a0610d0b5d75`
+
+以下类型之一：
+
+- `"current"`
+- `number`
 
 <a id="persistence-type-sha256-9947aa5938fe19a895298da412917acbf9ffb5093a73ab8baa257e6ae9e63a07"></a>
 
@@ -9011,17 +9072,17 @@ SHA-256: `e481c46af3813e0010558e93f578b2986acd658404cec2d1679e3ac2a6c48654`
 | `reason` | 必需 | [`TurnEndReason`](#persistence-type-sha256-f1687f982fa3d41ef29e159feed154ecd13af4dd209acaee16038f223f2e9402) |
 | `turn` | 必需 | `number` |
 
-<a id="persistence-type-sha256-016e8b4c960dc53a65aa6423a17860f04671ee327bc53fcab582a663987f6ddb"></a>
+<a id="persistence-type-sha256-e8f8a1f1e8e14187ae460c645387403b96bd1232a15b8eeae6b5c13a08e2c503"></a>
 
 ### `{ request, teamId }`
 
-SHA-256: `016e8b4c960dc53a65aa6423a17860f04671ee327bc53fcab582a663987f6ddb`
+SHA-256: `e8f8a1f1e8e14187ae460c645387403b96bd1232a15b8eeae6b5c13a08e2c503`
 
 来源：[`packages/team/agent-team/src/types.ts`](../packages/team/agent-team/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
-| `request` | 必需 | [`TeamResourceWait`](#persistence-type-sha256-c4e3112eb3e9f0062b686d1a4f3bd0034ec446e6b9143d4960eb628c5a07d3be) |
+| `request` | 必需 | [`TeamResourceWait`](#persistence-type-sha256-6435eae9419bf79757ca557fb53edc843a593ec3dd3356e84e5d485e147a3be0) |
 | `teamId` | 必需 | `string` |
 
 <a id="persistence-type-sha256-9a2a9029f8d7ede05336980d8342737557f487b913bfd28853d0ab5214600ab5"></a>
@@ -9117,19 +9178,33 @@ SHA-256: `477614bca595a9e7adb5a1870be446b9a8684f3ba8950259d6289f2d3b74f028`
 |---|---|---|
 | `targets` | 必需 | [`ImageOffloadTarget[]`](#persistence-type-sha256-9e2c06d8653585b33d72d5c1a80da79c8a24a88c284409bca15cc0f0ead5ebfb) |
 
-<a id="persistence-type-sha256-1f73de039dbfd0025b908c63fc1ddedf77696a9385dea170f0b7415e7739e853"></a>
+<a id="persistence-type-sha256-081e87c2e6730f3b6b22c483cc9f733b4f802c826903c59e614a36eccf6ef5ae"></a>
 
 ### `{ task, teamId, version }`
 
-SHA-256: `1f73de039dbfd0025b908c63fc1ddedf77696a9385dea170f0b7415e7739e853`
+SHA-256: `081e87c2e6730f3b6b22c483cc9f733b4f802c826903c59e614a36eccf6ef5ae`
 
 来源：[`packages/team/agent-team/src/types.ts`](../packages/team/agent-team/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
-| `task` | 必需 | [`TeamTaskSnapshot`](#persistence-type-sha256-eb432a30ed3f720cb5992fdea22714f2bfe79a3f3a9494c681adc9f6282a86ef) |
+| `task` | 必需 | [`TeamTaskSnapshot`](#persistence-type-sha256-199e08123cbff5301e6ad041859ad04b1916031f9a584b3c54e52c92001b7c17) |
 | `teamId` | 必需 | `string` |
 | `version` | 必需 | [`union (2 variants)`](#persistence-type-sha256-c8f3b0bcaca37de96bce5ef694d29eb1376a3cce79f1a766e64405d6fea0c983) |
+
+<a id="persistence-type-sha256-1b8c97047b98de92c62e832c65a470718df3480426bf16c32c8c88809fd556e8"></a>
+
+### `{ taskId, teamId, writes }`
+
+SHA-256: `1b8c97047b98de92c62e832c65a470718df3480426bf16c32c8c88809fd556e8`
+
+来源：[`packages/team/agent-team/src/types.ts`](../packages/team/agent-team/src/types.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `taskId` | 必需 | `string` |
+| `teamId` | 必需 | `string` |
+| `writes` | 必需 | [`TeamResourceWrite[]`](#persistence-type-sha256-8585f5fd3e2161cbc1def4146d8876d074011e640962c805aeb7c64723f8bb5a) |
 
 <a id="persistence-type-sha256-79ddc907312f97cf9553d4841e8b3fc937097bd8d97900a790efad3c05255e99"></a>
 
@@ -10026,21 +10101,37 @@ SHA-256: `920d87e22b7409bcc7224f8b1dc7f5101c33574c75627c65baab12b85cc96e75`
 | `time` | 必需 | `number` |
 | `type` | 必需 | `"team/mode"` |
 
-<a id="persistence-type-sha256-1c313ebccfe115c233a7812a639597b53ba6aa1588c68d7b773210f2e62219d4"></a>
+<a id="persistence-type-sha256-41a2f3cbf1207ceab8bd59938f9e98e9217cb46479e5efee8885753c67dbdb49"></a>
 
 <a id="persistence-type-eventteamresource-wait"></a>
 
 ### `{ type: "team/resource-wait" }`
 
-SHA-256: `1c313ebccfe115c233a7812a639597b53ba6aa1588c68d7b773210f2e62219d4`
+SHA-256: `41a2f3cbf1207ceab8bd59938f9e98e9217cb46479e5efee8885753c67dbdb49`
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
-| `data` | 必需 | [`{ request, teamId }`](#persistence-type-sha256-016e8b4c960dc53a65aa6423a17860f04671ee327bc53fcab582a663987f6ddb) |
+| `data` | 必需 | [`{ request, teamId }`](#persistence-type-sha256-e8f8a1f1e8e14187ae460c645387403b96bd1232a15b8eeae6b5c13a08e2c503) |
 | `ignorable` | 可选 | `true` |
 | `seq` | 必需 | `number` |
 | `time` | 必需 | `number` |
 | `type` | 必需 | `"team/resource-wait"` |
+
+<a id="persistence-type-sha256-493f4d0c878a22d7e2f6d705ded55b6378de1e3fcadf226f8bea4fcbd512aef6"></a>
+
+<a id="persistence-type-eventteamresource-write"></a>
+
+### `{ type: "team/resource-write" }`
+
+SHA-256: `493f4d0c878a22d7e2f6d705ded55b6378de1e3fcadf226f8bea4fcbd512aef6`
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `data` | 必需 | [`{ taskId, teamId, writes }`](#persistence-type-sha256-1b8c97047b98de92c62e832c65a470718df3480426bf16c32c8c88809fd556e8) |
+| `ignorable` | 可选 | `true` |
+| `seq` | 必需 | `number` |
+| `time` | 必需 | `number` |
+| `type` | 必需 | `"team/resource-write"` |
 
 <a id="persistence-type-sha256-65c46d9ae8c2bfa252f8a6b0d4e586b08c47b5241e4083428d91b5f4a7106a97"></a>
 
@@ -10058,17 +10149,17 @@ SHA-256: `65c46d9ae8c2bfa252f8a6b0d4e586b08c47b5241e4083428d91b5f4a7106a97`
 | `time` | 必需 | `number` |
 | `type` | 必需 | `"team/schedule"` |
 
-<a id="persistence-type-sha256-b122b2788420b4c23438095ad6f0881b81c1b2cc3f498b1b6df3f6de10d5e08b"></a>
+<a id="persistence-type-sha256-ed94c82185f3fbf93a085ab6cbf6fff1f125412e09772ba2fd1f4a8ab4b25898"></a>
 
 <a id="persistence-type-eventteamtask"></a>
 
 ### `{ type: "team/task" }`
 
-SHA-256: `b122b2788420b4c23438095ad6f0881b81c1b2cc3f498b1b6df3f6de10d5e08b`
+SHA-256: `ed94c82185f3fbf93a085ab6cbf6fff1f125412e09772ba2fd1f4a8ab4b25898`
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
-| `data` | 必需 | [`{ task, teamId, version }`](#persistence-type-sha256-1f73de039dbfd0025b908c63fc1ddedf77696a9385dea170f0b7415e7739e853) |
+| `data` | 必需 | [`{ task, teamId, version }`](#persistence-type-sha256-081e87c2e6730f3b6b22c483cc9f733b4f802c826903c59e614a36eccf6ef5ae) |
 | `ignorable` | 可选 | `true` |
 | `seq` | 必需 | `number` |
 | `time` | 必需 | `number` |

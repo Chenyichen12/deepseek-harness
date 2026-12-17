@@ -74,7 +74,9 @@ Any member can create work and declare its reads and writes. The board records t
 
 A member claims a task to start work, completes it, releases it, or reopens it. The root can reassign a task to itself or any reachable continuable descendant. Other members claim tasks themselves. Every change is compare-and-set, so stale updates cannot overwrite newer work.
 
-Workspace-relative files and directories support shared reads and exclusive writes. A directory covers descendants. Claims, assignments and changes check the whole declaration in one root transaction. A conflicting edit retains the old grant and revision. Use `send_message` to coordinate with holders before retrying. The board cannot intercept filesystem access.
+Use workspace-relative files and directories. Reads can overlap. A write excludes other readers and writers in the same scope, including descendants of a directory. Claims, assignments and changes check the complete declaration in one Lead transaction. A conflicting edit retains the previous grant and task revision.
+
+A local file tool asks for missing access before touching content. The Worker keeps its assignment, releases its execution slot and waits for a board change. After reacquiring a slot it checks the grant again and continues the same call. Cancelling a wait withdraws the request. A `resource_cycle` lets the Lead release a suspended assignment for replanning. Its pending call fails before any file access.
 
 The Lead can supply an ordered list of unique milestone descriptions in `plan` on start or resume. A task's `phase` matches the full entry or the unique name before a colon. Split tasks inherit their source phase by default. Milestones do not serialize work.
 
@@ -128,8 +130,14 @@ Declare the files a task needs and the files it will produce. For example, an as
 | Two reads | Both can run. |
 | Default read and planned write | The writer precedes the reader. A failed producer still blocks consumers until resolved. |
 | Read with `"version":"current"` and pending write | The reader precedes the writer. This orders access without copying file contents. |
+| Read with `"producer":"task-1"` | Consume that task’s last confirmed output after it releases the grant. Later writers wait for the reader. |
+| Read with `"version":1` | Wait for version 1, then read before another writer replaces it. Zero selects the original workspace. |
 | Two pending writes | Respect prerequisites. Among independent writers, favor fewer competing writes, then board order. |
 | Incompatible access to a held resource | The holder keeps its grant until it changes or releases it. |
+
+`team/resource-write` records confirmed file mutations in order. Each write, deletion or move endpoint advances its own version and each enclosing named directory. A failed call records only mutations that succeeded. Declaring or completing a task creates no version. `team_resource_get` reports `version`, `lastWriterTaskId` and, after the second change, `previousWriterTaskId`. Both ids can name the same task. `team_task_get` lists the latest `products` for that task even after it releases access.
+
+Choose at most one selector per read. A file can change several times while one task holds it. Readers cannot access intermediate bytes under that grant. A missing, deleted or superseded product appears in `versionIssues` and blocks admission. Revise the input or schedule regeneration. The graph stores metadata and the workspace holds the current bytes.
 
 ```mermaid
 flowchart LR
@@ -149,7 +157,7 @@ Use `team_task_update` with `edit` to replace a changed list. Omitting a list pr
 
 Use `team_graph` at a decision point. Edges point from prerequisite to dependent. `unlocks` counts pending tasks with just this blocker. A cycle label groups tasks that need a change. Other work can proceed. Use `team_graph_plan` to compare ready counts and cycle membership after changing declarations. An active task preview assumes the owner yields unless the change sets `keep_running: true`. This option previews the owner continuing with a subset of the same grants. Only the Lead can apply changes, only to pending tasks, with every expected revision checked before the first write. The scheduler cannot dispatch between changes. Each task has its own log entry. After an unconfirmed save, reread every affected task.
 
-For offline analysis, import [`TaskResourceGraph`](src/graph/index.ts) from `@deepseek-ai/dsh-agent-team`. Construct it with `new TaskResourceGraph({ tasks, waits }, writeHotspotThreshold)` using a snapshot of canonical declarations. `inspect({})` shows the current order and `preview(replacements)` compares alternate task revisions without starting a Session. It indexes files and enclosing directories and chains writers of the same scope. Dense sets of distinct producers and consumers can still produce many edges. Graph queries page the result. Scheduling prioritizes eligible tasks that unblock other tasks when contention and writer age are equal.
+For offline analysis, import [`TaskResourceGraph`](src/graph/index.ts) from `@deepseek-ai/dsh-agent-team`. Construct it with `new TaskResourceGraph({ tasks, waits, products }, writeHotspotThreshold)` using a snapshot of canonical declarations. `inspect({})` shows the current order and `preview(replacements)` compares alternate task revisions without starting a Session. It indexes files and enclosing directories and chains writers of the same scope. Dense sets of distinct producers and consumers can still produce many edges. Graph queries page the result. Scheduling prioritizes eligible tasks that unblock other tasks when contention and writer age are equal.
 
 ### Reviewing long resource holds
 
@@ -161,7 +169,7 @@ One timer checks the next deadline against the current graph. A wait ends when i
 
 For example, a worker has finished `shared.js` and still needs to write `tail.js`. Preview keeping only `tail.js` and check `gainedReady`. If the output is stable, ask its owner to release `shared.js` through `edit`. Keep the grant when another edit is still necessary.
 
-For a running worker, `retryableEdits` lists task IDs whose last resource blocker would disappear. `reblockedEdits` lists requests that would be blocked again. Each prediction concerns one outstanding request against the proposed grants. Several workers may want the same write, so each must retry its own `edit` after release and wait for a grant.
+For a running worker, `retryableEdits` lists task IDs whose last blocker would disappear. `reblockedEdits` lists requests that would be blocked again. A suspended call retries automatically. An explicit nonblocking request requires a new `edit`. Each retry checks the latest grants.
 
 For offline analysis, call `ResourceHoldTracker.update(graph.index, now)` on successive board revisions and after the returned delay. Supply monotonic integer milliseconds. `inspect` reads the current measurements without acknowledging a review.
 
@@ -205,6 +213,8 @@ Task commits stay separate from Agent input waiting; [`wait_agent`](../../subage
 | [`src/index.ts`](src/index.ts) | Plugin entry, configuration validation, and task service registration |
 | [`src/lead/`](src/lead/) | Event triggers, FIFO delivery and decision strategies |
 | [`src/graph/holds.ts`](src/graph/holds.ts) | Resource wait measurements and next review deadline |
+| [`src/graph/products.ts`](src/graph/products.ts) | Version assignment, writer lookup and input selection |
+| [`src/access.ts`](src/access.ts) | File admission, suspension, resumption and publication |
 | [`src/task-board.ts`](src/task-board.ts) | Task CAS commands, DAG validation, and derived views |
 | [`src/journal.ts`](src/journal.ts) | Serialized Lead-log transactions and commit notification |
 | [`src/projection.ts`](src/projection.ts) | Replay of saved mode and task records, publishing the `agentTeam` client view |
@@ -232,7 +242,7 @@ Team requires `sessionPersistence` before activation. `Service.init` awaits regi
 
 Task mutations honor cancellation before appending `team/task` to the exact live root Session, then await the flush. Cancellation cannot retract an appended record. A failed flush or one with no participating listener raises `TEAM_TASK_PERSISTENCE_UNCONFIRMED` with the task id and revision: the task is already visible, but durability is unknown. Read that task before retrying. Task records remain log-only. No committed task or historical payload generation is rewritten.
 
-The projection ignores historical roster and mailbox records without validating or retaining their payloads. Version 10 stores the schedule and resource timeline, tasks, pending resource changes, scheduler reports, mode selection and recovery metadata. Incompatible projection checkpoints rebuild from the unchanged Session log; see the [upgrade guide](../../../docs/upgrade-guide/v0.2.1-rc.3/team-projection/guide.md).
+Projection checkpoint 11 retains the latest product per task and resource, outstanding requests, task revisions, scheduling activity and recovery metadata. Older checkpoints rebuild from the Lead Session log. Historical roster and mailbox records are ignored. See the [compatibility record](../../../docs/persistence-changes/2026-12-17-team-products.md).
 
 ### Disposal
 
@@ -286,7 +296,7 @@ These limits describe what a team cannot do yet or what needs special operationa
 
 - **Whole-view broadcasts** — each task change sends the complete non-deleted board to connected browsers.
 - **One process** — members can observe shared filesystem edits; this package provides no worktree, remote member, merge, or filesystem lock.
-- **Filesystem access** — Bash, formatters, code generators, and direct external writers can bypass filesystem version checks; Leads must coordinate ownership and review the final diff.
+- **Filesystem access** — Local file and search tools use the [Team tool plugin](../tool-agent-team/README.md). Other integrations must call `beginAccess` and settle the lease with `finish` even on failure. Shell commands, generators, external edits and remote hosts bypass these checks and version records.
 - **Notices reach live local members only** — cold members are not restored, and idle members remain idle until explicitly resumed.
 
 - **Communication stays within one tree** — members cannot message unrelated Teams; only ancestors can interrupt descendants.

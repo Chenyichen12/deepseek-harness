@@ -18,7 +18,7 @@ import { mountWorkingDirectoryFixture } from '../../../subagent/subagent/tests/w
 import { bindSubagentActivation } from '../../../subagent/subagent/tests/manager-internals.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import TeamService from '../src/index.ts'
-import type { TeamId, TeamTaskId } from '../src/types.ts'
+import type { TeamId, TeamResource, TeamTaskId } from '../src/types.ts'
 import { teamProjectionDefinition } from '../src/projection.ts'
 import type { TeamProjectionState } from '../src/projection.ts'
 import { TestSessionQuery } from './test-session-query.ts'
@@ -947,6 +947,268 @@ describe('Team resource graph', () => {
   const left = { kind: 'path', type: 'file', path: 'src/left' } as const
   const right = { ...left, path: 'src/right' }
 
+  describe('file access leases', () => {
+    async function claimWriter(board: TeamService, owner: Agent, resource: TeamResource) {
+      const task = await board.createTask(owner, { subject: resource.path, description: 'write', writes: [resource] })
+      return board.updateTask(owner, { taskId: task.id, expectedRevision: task.revision, action: 'claim' })
+    }
+
+    it('withdraws the request when a selected producer releases without publishing', async () => {
+      const { ctx, lead } = await setup(['hang'])
+      const board = ctx.agentTeams
+      const writer = await claimWriter(board, lead, left)
+      const started = await spawn(ctx, lead, 'waiting for an output')
+      const worker = await waitRunning(ctx, started.childId)
+      const reader = await claimWriter(board, worker, right)
+      const pending = board.updateTask(worker, {
+        taskId: reader.id, action: 'edit', expectedRevision: reader.revision, waitForResources: true,
+        reads: [{ ...left, producer: writer.id }],
+      })
+      await vi.waitFor(() => { expect(board.getTask(lead, reader.id).suspended).toBe(true) })
+      const failure = expect(pending).rejects.toMatchObject({ code: 'TEAM_RESOURCE_VERSION_UNAVAILABLE' })
+      await board.updateTask(lead, { taskId: writer.id, action: 'complete', expectedRevision: writer.revision })
+      await failure
+      expect(board.getTask(lead, reader.id)).toMatchObject({ ownerId: worker.id, reads: [], writes: [right] })
+      expect(durable(lead).waits).toEqual([])
+      expect(ctx.subagents.capacityOf(lead).running).toBe(1)
+      await started.dispose()
+    })
+
+    it('lends the worker slot during a read conflict and resumes with the expanded grant after release', async () => {
+      const { ctx, lead } = await setup(['hang'])
+      const board = ctx.agentTeams
+      const writer = await claimWriter(board, lead, left)
+      const started = await spawn(ctx, lead, 'consumer')
+      const worker = await waitRunning(ctx, started.childId)
+      const consumer = await claimWriter(board, worker, right)
+      const controller = new AbortController()
+      expect(ctx.subagents.capacityOf(lead).running).toBe(1)
+      const pending = board.beginAccess(worker, { reads: [left], writes: [] }, controller.signal)
+      try {
+        await vi.waitFor(() => { expect(ctx.subagents.capacityOf(lead).running).toBe(0) })
+        expect(board.getTask(lead, consumer.id)).toMatchObject({
+          revision: consumer.revision, suspended: true, reads: [], writes: [right], requestedAccess: { reads: [left] },
+        })
+        expect(board.listResources(lead).find(row => row.resource.path === left.path)).toMatchObject({
+          writers: [writer.id], waitingReaders: [consumer.id], readers: [],
+        })
+        await board.updateTask(lead, { taskId: writer.id, expectedRevision: writer.revision, action: 'edit', writes: [] })
+        const lease = await pending
+        expect(lease?.grant).toEqual({ taskId: consumer.id, revision: consumer.revision + 1, reads: [left], writes: [right] })
+        expect(ctx.subagents.capacityOf(lead).running).toBe(1)
+        await lease?.finish([])
+        expect(durable(lead).waits).toEqual([])
+        expect(board.listResources(lead).find(row => row.resource.path === left.path)).toMatchObject({
+          writers: [], waitingReaders: [], readers: [consumer.id], version: 0,
+        })
+      } finally {
+        controller.abort()
+        await Promise.allSettled([pending])
+        await started.dispose()
+      }
+    })
+
+    it('cancels a suspended write without changing versions and reclaims capacity on the next operation', async () => {
+      const { ctx, lead } = await setup(['hang'])
+      const board = ctx.agentTeams
+      await claimWriter(board, lead, left)
+      const started = await spawn(ctx, lead, 'cancelled writer')
+      const worker = await waitRunning(ctx, started.childId)
+      const task = await claimWriter(board, worker, right)
+      const controller = new AbortController()
+      const pending = board.beginAccess(worker, { reads: [], writes: [left] }, controller.signal)
+      try {
+        await vi.waitFor(() => { expect(ctx.subagents.capacityOf(lead).running).toBe(0) })
+        expect(board.getTask(lead, task.id).suspended).toBe(true)
+        controller.abort()
+        await expect(pending).rejects.toBe(controller.signal.reason)
+        expect(durable(lead).waits).toEqual([])
+        expect(board.getTask(lead, task.id)).toMatchObject({ ownerId: worker.id, writes: [right], status: 'in_progress' })
+        const retry = await board.beginAccess(worker, { reads: [], writes: [right] }, SIGNAL)
+        expect(retry).toBeDefined()
+        expect(ctx.subagents.capacityOf(lead).running).toBe(1)
+        await retry?.finish([])
+        expect(board.listResources(lead)).toMatchObject([
+          { version: 0, waitingWriters: [] }, { version: 0, waitingWriters: [] },
+        ])
+        expect(lead.session.ownEvents().filter(event => event.type === 'team/resource-write')).toEqual([])
+      } finally {
+        controller.abort()
+        await Promise.allSettled([pending])
+        await started.dispose()
+      }
+    })
+
+    it('lets the Lead break a cycle by releasing a suspended assignment and rejecting its stale request', async () => {
+      const { ctx, lead } = await setup(['hang', 'hang'])
+      const board = ctx.agentTeams
+      const alpha = await spawn(ctx, lead, 'alpha writer')
+      const beta = await spawn(ctx, lead, 'beta writer')
+      const a = await waitRunning(ctx, alpha.childId)
+      const b = await waitRunning(ctx, beta.childId)
+      const first = await claimWriter(board, a, left)
+      const second = await claimWriter(board, b, right)
+      vi.spyOn(lead, 'steer').mockImplementation(() => undefined)
+      const controller = new AbortController()
+      const takeRight = board.beginAccess(a, { reads: [], writes: [right] }, controller.signal)
+      const takeLeft = board.beginAccess(b, { reads: [], writes: [left] }, controller.signal)
+      const settled = Promise.allSettled([takeRight, takeLeft])
+      try {
+        await vi.waitFor(() => { expect(ctx.subagents.capacityOf(lead).running).toBe(0) })
+        expect(board.graph(lead).summary.cycles).toBe(1)
+        expect((await board.wait(lead, SIGNAL)).event).toMatchObject({ kind: 'resource_cycle', taskIds: [first.id, second.id] })
+        await board.updateTask(lead, { taskId: second.id, action: 'release', expectedRevision: second.revision })
+        await expect(takeLeft).rejects.toMatchObject({ code: 'TEAM_TASK_STALE_REVISION' })
+        const resumed = await takeRight
+        expect(resumed?.grant).toMatchObject({ taskId: first.id, writes: [left, right] })
+        await resumed?.finish([])
+        expect(board.graph(lead).summary.cycles).toBe(0)
+        expect(durable(lead).waits).toEqual([])
+        const released = board.getTask(lead, second.id)
+        expect(released).toMatchObject({ status: 'pending', writes: [right], resourceBlockedBy: [first.id] })
+        expect(released.ownerId).toBeUndefined()
+        expect(ctx.subagents.capacityOf(lead).running).toBe(2)
+      } finally {
+        controller.abort()
+        await settled
+        await Promise.all([alpha.dispose(), beta.dispose()])
+      }
+    })
+
+    it('settles only the operation’s requested writes and keeps the assignment until settlement', async () => {
+      const { ctx, lead } = await setup([])
+      const board = ctx.agentTeams
+      const writer = await claimWriter(board, lead, { ...left, type: 'directory', path: 'src' })
+      const complete = () => board.updateTask(lead, { taskId: writer.id, expectedRevision: writer.revision, action: 'complete' })
+      const reading = await board.beginAccess(lead, { reads: [left], writes: [] }, SIGNAL)
+      await expect(complete()).rejects.toMatchObject({ code: 'TEAM_TASK_BLOCKED' })
+      await expect(reading.finish([{ resource: left }])).rejects.toMatchObject({ code: 'TEAM_TASK_UNAUTHORIZED' })
+      const writing = await board.beginAccess(lead, { reads: [], writes: [left] }, SIGNAL)
+      await expect(writing.finish([{ resource: right }])).rejects.toMatchObject({ code: 'TEAM_TASK_UNAUTHORIZED' })
+      expect(lead.session.ownEvents().filter(e => e.type === 'team/resource-write')).toEqual([])
+      await expect(complete()).resolves.toMatchObject({ status: 'completed' })
+    })
+
+    it('shares a current directory search for one call and restores prior grants afterwards', async () => {
+      const { ctx, lead } = await setup([])
+      const board = ctx.agentTeams
+      const own = await claimWriter(board, lead, left)
+      const pending = await board.createTask(lead, { subject: 'other', description: 'write', writes: [right] })
+      const root = { ...left, path: '.', type: 'directory' } as const
+      const scan = await board.beginAccess(lead, { scan: true, reads: [root], writes: [] }, SIGNAL)
+      expect(board.getTask(lead, own.id)).toMatchObject({ reads: [{ ...root, version: 'current' }], writes: [left] })
+      expect(board.getTask(lead, pending.id)).toMatchObject({ ready: false, resourceBlockedBy: [own.id] })
+      await scan.finish([])
+      expect(scan.grant).toMatchObject({ revision: own.revision + 2, reads: [], writes: [left] })
+      expect(board.getTask(lead, pending.id).ready).toBe(true)
+      await expect(board.beginAccess(lead, { reads: [], writes: [root] }, SIGNAL))
+        .rejects.toMatchObject({ code: 'TEAM_INVALID_WRITE_SCOPE' })
+    })
+
+    it('prevents a worker from overwriting an input while the unassigned Lead is reading it', async () => {
+      const { ctx, lead } = await setup(['hang'])
+      const board = ctx.agentTeams
+      const read = await board.beginAccess(lead, { reads: [left], writes: [] }, SIGNAL)
+      const started = await spawn(ctx, lead, 'new writer')
+      const worker = await waitRunning(ctx, started.childId)
+      await claimWriter(board, worker, left)
+      const controller = new AbortController()
+      const pending = board.beginAccess(worker, { reads: [], writes: [left] }, controller.signal)
+      try {
+        await vi.waitFor(() => { expect(ctx.subagents.capacityOf(lead).running).toBe(0) })
+        await read.finish([])
+        const write = await pending
+        expect(ctx.subagents.capacityOf(lead).running).toBe(1)
+        await write.finish([{ resource: left }])
+        expect(board.listResources(lead).find(row => row.resource.path === left.path)?.version).toBe(1)
+      } finally {
+        controller.abort()
+        await read.finish([])
+        await Promise.allSettled([pending])
+        await started.dispose()
+      }
+    })
+
+    it('cancels a queued call independently without letting its successor bypass the active call', async () => {
+      const { ctx, lead } = await setup([])
+      const board = ctx.agentTeams
+      await claimWriter(board, lead, left)
+      const request = { reads: [left], writes: [] }
+      const first = await board.beginAccess(lead, request, SIGNAL)
+      const abort = new AbortController()
+      const second = board.beginAccess(lead, request, abort.signal)
+      abort.abort()
+      await expect(second).rejects.toBe(abort.signal.reason)
+      const third = board.beginAccess(lead, request, SIGNAL)
+      await first.finish([])
+      await (await third).finish([])
+    })
+
+    it('checks a changed selector on a previously granted path and publishes only the successful subset', async () => {
+      const { ctx, lead } = await setup([])
+      const board = ctx.agentTeams
+      const task = await claimWriter(board, lead, { ...left, type: 'directory', path: 'src' })
+      const lease = await board.beginAccess(lead, { reads: [], writes: [left, right] }, SIGNAL)
+      await lease.finish([{ resource: left }])
+      expect(board.getTask(lead, task.id).products?.filter(p => p.resource.type === 'file')).toEqual([
+        { resource: left, version: 1 },
+      ])
+      await board.updateTask(lead, { taskId: task.id, expectedRevision: task.revision, action: 'complete' })
+      const reader = await board.createTask(lead, { subject: 'Read', description: 'Read the latest output', reads: [left] })
+      await board.updateTask(lead, { taskId: reader.id, expectedRevision: reader.revision, action: 'claim' })
+      await expect(board.beginAccess(lead, { reads: [{ ...left, version: 0 }], writes: [] }, SIGNAL))
+        .rejects.toMatchObject({ code: 'TEAM_RESOURCE_VERSION_UNAVAILABLE' })
+      const input = { ...left, producer: task.id }
+      const changed = await board.beginAccess(lead, { reads: [input], writes: [] }, SIGNAL)
+      expect(changed.grant).toMatchObject({ taskId: reader.id, reads: [input] })
+      await changed.finish([])
+    })
+
+    it('restores a temporary scan if the caller cancels during the grant flush', async () => {
+      const { ctx, lead } = await setup([])
+      const board = ctx.agentTeams
+      const task = await claimWriter(board, lead, left)
+      const abort = new AbortController()
+      const flush = ctx.sessions.flush.bind(ctx.sessions)
+      vi.spyOn(ctx.sessions, 'flush').mockImplementationOnce((session) => {
+        abort.abort()
+        return flush(session)
+      })
+      const root = { ...left, type: 'directory', path: '.' } as const
+      await expect(board.beginAccess(lead, { reads: [root], writes: [], scan: true }, abort.signal))
+        .rejects.toMatchObject({ name: 'AbortError' })
+      expect(board.getTask(lead, task.id)).toMatchObject({ reads: [], writes: [left], revision: task.revision + 2 })
+      expect(board.listResources(lead).some(row => row.resource.path === '.')).toBe(false)
+    })
+
+    it('counts each committed write once and rejects a manual claim for an overwritten version', async () => {
+      const { ctx, lead } = await setup([])
+      const board = ctx.agentTeams
+      const first = await claimWriter(board, lead, left)
+      const writes = [{ resource: left }, { resource: left }]
+      const request = { reads: [], writes: [left] }
+      const lease = await board.beginAccess(lead, request, SIGNAL)
+      await Promise.all([lease?.finish(writes), lease?.finish(writes)])
+      const current = () => board.listResources(lead).find(row => row.resource.path === left.path)
+      expect(current()).toMatchObject({ version: 2, lastWriterTaskId: first.id, previousWriterTaskId: first.id })
+      await board.updateTask(lead, { taskId: first.id, expectedRevision: first.revision, action: 'complete' })
+      const second = await claimWriter(board, lead, left)
+      const next = await board.beginAccess(lead, request, SIGNAL)
+      await next?.finish([{ resource: left }])
+      await board.updateTask(lead, { taskId: second.id, expectedRevision: second.revision, action: 'complete' })
+      expect(current()).toMatchObject({ version: 3, lastWriterTaskId: second.id, previousWriterTaskId: first.id, writers: [] })
+      expect(lead.session.ownEvents().flatMap(event => event.type === 'team/resource-write' ? [event.data.writes] : []))
+        .toEqual([[{ resource: left, version: 1 }, { resource: left, version: 2 }], [{ resource: left, version: 3 }]])
+      const stale = await board.createTask(lead, {
+        subject: 'old input', description: 'consume v2', reads: [{ ...left, version: 2 }],
+      })
+      expect(stale).toMatchObject({ ready: false, versionIssues: [{ version: 3, reason: 'superseded' }] })
+      await expect(board.updateTask(lead, { taskId: stale.id, action: 'claim', expectedRevision: stale.revision }))
+        .rejects.toMatchObject({ code: 'TEAM_RESOURCE_VERSION_UNAVAILABLE' })
+      expect(board.getTask(lead, stale.id)).toMatchObject({ status: 'pending', revision: stale.revision })
+    })
+  })
+
   it('uses workspace path identity for reads, dynamic edits and graph queries', async () => {
     const { ctx, lead } = await setup([])
     const board = ctx.agentTeams
@@ -1235,6 +1497,28 @@ describe('Team worker updates', () => {
 })
 
 describe('Team automatic dispatch', () => {
+  it('reports a recovered wait with no live worker for the Lead to release', async () => {
+    const { ctx, lead } = await setup([])
+    const board = ctx.agentTeams
+    const teamId = brandString<TeamId>(lead.id)
+    const taskId = brandString<TeamTaskId>('task-1')
+    lead.session.append('team/task', { version: 3, teamId, task: {
+      id: taskId, revision: 1, subject: 'Restored', description: 'Work before shutdown', status: 'in_progress',
+      blockedBy: [], ownerId: brandString<SessionId>('former-worker'), writeScopes: [],
+    } })
+    lead.session.append('team/resource-wait', { teamId, request: {
+      taskId, revision: 1, reads: [{ kind: 'path', type: 'file', path: 'out' }], writes: [], suspended: true,
+    } })
+    await ctx.sessions.flush(lead.session)
+    await board.schedule(lead, 'resume')
+    await vi.waitFor(async () => { expect((await board.schedule(lead, 'status')).status).toBe('blocked') })
+    expect((await board.wait(lead, SIGNAL)).event?.kind).toBe('schedule_blocked')
+    await board.schedule(lead, 'pause')
+    await board.updateTask(lead, { action: 'release', taskId, expectedRevision: 1 })
+    expect(board.getTask(lead, taskId)).toMatchObject({ ready: true, status: 'pending' })
+    expect(durable(lead).waits).toEqual([])
+  })
+
   it('re-arms a denied edit after a suppressed trigger or a pause and keeps the current blockers', async () => {
     const { ctx, lead } = await setup(['hang', 'hang', 'hang'], { resourceReviewBudgetMs: 0 })
     const board = ctx.agentTeams

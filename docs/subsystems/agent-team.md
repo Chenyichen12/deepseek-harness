@@ -73,7 +73,11 @@ interface TeamTaskSnapshot extends TaskDetails {
 
 Tasks in `dispatching` or `in_progress` hold resources. A `failed` task awaits review. Views include creator, source and conflicts.
 
+`team/resource-wait` keeps requested access separate from active grants. A `suspended` Worker retains ownership and lends its execution slot while waiting. After reacquiring capacity the runtime checks the task revision and graph again.
+
 The [resource graph](../../packages/team/agent-team/README.md#resource-graph) derives `resourceBlockedBy` from pending declarations, active grants and denied edits. The service recomputes these constraints when the board changes. Explicit `blockedBy` covers prerequisites that cannot be expressed as file access.
+
+`team/resource-write` records the producing task, confirmed file changes and new versions in the Lead log. Each change also advances its named parent directories. A read can select an output by `producer` or numeric `version`. `team_resource_get` gives `lastWriterTaskId` and, when available, `previousWriterTaskId`. `versionIssues` explains unavailable inputs.
 
 Use `TeamGraphQuery` to focus a `TeamGraphView` on an overlapping resource or a task and its neighbors. The edge direction is prerequisite to dependent. `TeamGraphPlan` proposes replacement declarations for named revisions. `TeamGraphResult` compares the ready sets before and after. `TeamDiagnostics` counts explicit and resource blockers separately, assigning tasks with both to the explicit count.
 
@@ -92,6 +96,11 @@ The root Session publishes non-deleted task views through `SessionProjectionMap.
 ```ts type-equiv
 /** Runtime-enriched task view returned to tools and hosts. */
 interface TeamTaskView extends TaskDetails {
+  /** Latest observed product per resource, even after the task drops its grant. */
+  readonly products?: TeamResourceWrite[]
+  readonly suspended?: true
+  readonly requestedAccess?: { reads: TeamResourceRead[]; writes: TeamResource[] }
+  readonly versionIssues?: TeamVersionIssue[]
   readonly conflicts?: TeamConflict[]
   /** Unfinished resource prerequisites, derived from the live declarations. */
   readonly resourceBlockedBy?: TeamTaskId[]
@@ -215,6 +224,14 @@ listTasks(caller: Agent): TeamTaskView[]
  * @throws TEAM_TASK_PERSISTENCE_UNCONFIRMED when the task is visible but durability is unknown; read it before retrying.
  */
 async updateTask(caller: Agent, request: UpdateTeamTaskRequest, signal?: AbortSignal): Promise<TeamTaskView>
+
+/** Acquire all paths of an operation before allowing it to run.
+ * @param caller - exact live member performing the operation.
+ * @param request - canonical workspace files and directories to access together.
+ * @param signal - operation cancellation while waiting for access or execution capacity.
+ * @returns a lease to finish even on failure, including for an unassigned Lead reading a free path.
+ */
+async beginAccess(caller: Agent, request: TeamAccessRequest, signal: AbortSignal): Promise<TeamAccessLease>
 
 /** Inspect the live resource-derived order without reserving work.
  * @param caller - live member of the enabled Team.

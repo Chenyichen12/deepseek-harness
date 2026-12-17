@@ -24,8 +24,8 @@ export const leadStrategies: TeamLeadStrategies = {
   },
   resource_cycle: {
     decide: () => ({
-      action: 'Inspect the cycle. Preview changing pending declarations or ask an owner to stop safely and yield. Keep independent work running.',
-      tools: [...inspect],
+      action: 'Inspect the cycle. Revise pending declarations, release a suspended assignment for replanning or ask a running owner to yield safely. Keep independent work running.',
+      tools: [...inspect, 'team_task_update'],
     }),
   },
   write_hotspot: {

@@ -4,19 +4,20 @@ import { TeamError } from '../error.ts'
 import { type access, holds, overlaps, targets } from '../resources.ts'
 import type {
   TeamGraphEdge, TeamGraphHold, TeamGraphNode, TeamGraphQuery, TeamGraphResult, TeamGraphSummary, TeamGraphView, TeamResource,
-  TeamResourceWait, TeamTaskId, TeamTaskSnapshot,
+  TeamProduct, TeamResourceWait, TeamTaskId, TeamTaskSnapshot,
 } from '../types.ts'
 import { DependencyIndex } from './dependencies.ts'
 
 interface Board {
   tasks: readonly TeamTaskSnapshot[]
   waits?: readonly TeamResourceWait[]
+  products?: readonly TeamProduct[]
 }
 
 function mode(resource: TeamResource, grant: ReturnType<typeof access>): TeamGraphNode['access'] {
   if (grant.writes.some(w => overlaps(w, resource))) return 'write'
   const read = grant.reads.find(r => overlaps(r, resource))
-  if (read) return read.version ?? 'read'
+  if (read) return read.version === 'current' ? 'current' : 'read'
 }
 
 /** Reconstruct the graph on demand. No scheduler, Session, or file access is required. */
@@ -32,7 +33,7 @@ export class TaskResourceGraph {
    * @param threshold - number of distinct live writers needed to flag a hotspot.
    */
   constructor(private readonly board: Board, private readonly threshold: number) {
-    this.index = new DependencyIndex(board.tasks, board.waits)
+    this.index = new DependencyIndex(board.tasks, board.waits, board.products)
     const { ready, dependencyBlocked, resourceBlocked, hotspots } = diagnose(board, 0, threshold, this.index)
     const components = this.index.cycles()
     for (const [first, ...rest] of components) {
@@ -42,7 +43,8 @@ export class TaskResourceGraph {
     }
     this.summary = {
       pending: board.tasks.filter(t => t.status === 'pending').length,
-      running: board.tasks.filter(holds).length,
+      running: board.tasks.filter(t => holds(t) &&
+        !board.waits?.some(w => w.suspended && w.taskId === t.id && w.revision === t.revision)).length,
       ready, dependencyBlocked, resourceBlocked, cycles: components.length, hotspots: hotspots.length,
     }
   }
@@ -94,7 +96,10 @@ export class TaskResourceGraph {
       const cycle = this.cycles.get(id)
       const hold = pressure?.get(id)
       const blockers = this.index.blockerCount(id)
+      const versionIssues = this.index.versionIssues(id)
       nodes.push({
+        ...(wait?.suspended && wait.revision === revision && { suspended: wait.suspended }),
+        ...(versionIssues.length && { versionIssues }),
         id, revision, status, blockers, ready: status === 'pending' && !blockers,
         dependents: this.index.dependents(id).length, unlocks: this.index.unlocks(id).length,
         ...(owner && { owner }), ...(cycle && { cycle }), ...(hold && { hold: { ...hold } }),
@@ -117,6 +122,7 @@ export class TaskResourceGraph {
   preview(changes: ReadonlyMap<TeamTaskId, TeamTaskSnapshot>): TeamGraphResult {
     const waits = (this.board.waits ?? []).filter(w => !changes.has(w.taskId))
     const next = new TaskResourceGraph({
+      ...this.board,
       tasks: this.board.tasks.map(task => changes.get(task.id) ?? task), waits,
     }, this.threshold)
     const retryableEdits: TeamTaskId[] = []

@@ -1,0 +1,98 @@
+{
+  "finalResponse": "TEAM_PRODUCT_OK",
+  "auditEvents": [
+    {
+      "type": "team/resource-wait",
+      "seq": 3,
+      "time": 0,
+      "data": {
+        "teamId": "sdk-audit",
+        "request": {
+          "taskId": "task-2",
+          "revision": 3,
+          "suspended": true,
+          "reads": [
+            {
+              "kind": "path",
+              "type": "file",
+              "path": "result.txt",
+              "producer": "task-1"
+            }
+          ],
+          "writes": []
+        }
+      }
+    },
+    {
+      "type": "team/resource-write",
+      "seq": 4,
+      "time": 0,
+      "data": {
+        "teamId": "sdk-audit",
+        "taskId": "task-1",
+        "writes": [
+          {
+            "resource": {
+              "kind": "path",
+              "type": "file",
+              "path": "result.txt"
+            },
+            "version": 1
+          }
+        ]
+      }
+    }
+  ],
+  "auditNotifications": [
+    {
+      "method": "session.event",
+      "event": {
+        "type": "team/resource-wait",
+        "seq": 3,
+        "time": 0,
+        "data": {
+          "teamId": "sdk-audit",
+          "request": {
+            "taskId": "task-2",
+            "revision": 3,
+            "suspended": true,
+            "reads": [
+              {
+                "kind": "path",
+                "type": "file",
+                "path": "result.txt",
+                "producer": "task-1"
+              }
+            ],
+            "writes": []
+          }
+        }
+      }
+    },
+    {
+      "method": "session.event",
+      "event": {
+        "type": "team/resource-write",
+        "seq": 4,
+        "time": 0,
+        "data": {
+          "teamId": "sdk-audit",
+          "taskId": "task-1",
+          "writes": [
+            {
+              "resource": {
+                "kind": "path",
+                "type": "file",
+                "path": "result.txt"
+              },
+              "version": 1
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "assistantTexts": [
+    "TEAM_PRODUCT_OK"
+  ]
+}
