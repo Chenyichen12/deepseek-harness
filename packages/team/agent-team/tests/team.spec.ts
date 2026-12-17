@@ -1010,6 +1010,47 @@ describe('Team resource graph', () => {
       }
     })
 
+    it('resumes both waiting readers of the same output before admitting the next writer', async () => {
+      const { ctx, lead } = await setup(['hang', 'hang'])
+      const board = ctx.agentTeams
+      const producer = await claimWriter(board, lead, left)
+      const first = await spawn(ctx, lead, 'reader by version')
+      const second = await spawn(ctx, lead, 'reader by producer')
+      const a = await waitRunning(ctx, first.childId)
+      const b = await waitRunning(ctx, second.childId)
+      const one = await claimWriter(board, a, right)
+      const two = await claimWriter(board, b, { ...right, path: 'src/other' })
+      const controller = new AbortController()
+      const options = { action: 'edit', waitForResources: true } as const
+      const reads = [
+        board.updateTask(a, { ...options, taskId: one.id, expectedRevision: one.revision,
+          reads: [{ ...left, version: 1 }] }, controller.signal),
+        board.updateTask(b, { ...options, taskId: two.id, expectedRevision: two.revision,
+          reads: [{ ...left, producer: producer.id }] }, controller.signal),
+      ] as const
+      try {
+        await vi.waitFor(() => { expect(ctx.subagents.capacityOf(lead).running).toBe(0) })
+        await board.recordWrites(lead, [{ resource: left }])
+        const next = await board.createTask(lead, { subject: 'replace', description: 'write', writes: [left] })
+        expect(durable(lead).waits).toHaveLength(2)
+        expect(ctx.subagents.capacityOf(lead).running).toBe(0)
+        await board.updateTask(lead, { taskId: producer.id, expectedRevision: producer.revision, action: 'complete' })
+        const [byVersion, byProducer] = await Promise.all(reads)
+        expect(ctx.subagents.capacityOf(lead).running).toBe(2)
+        expect(durable(lead).waits).toEqual([])
+        expect(board.getTask(lead, next.id).resourceBlockedBy).toEqual([one.id, two.id])
+        await board.updateTask(a, { taskId: one.id, expectedRevision: byVersion.revision, action: 'complete' })
+        expect(board.getTask(lead, next.id).resourceBlockedBy).toEqual([two.id])
+        await board.updateTask(b, { taskId: two.id, expectedRevision: byProducer.revision, action: 'complete' })
+        expect(board.getTask(lead, next.id).ready).toBe(true)
+      } finally {
+        controller.abort()
+        await Promise.allSettled(reads)
+        await first.dispose()
+        await second.dispose()
+      }
+    })
+
     it('cancels a suspended write without changing versions and reclaims capacity on the next operation', async () => {
       const { ctx, lead } = await setup(['hang'])
       const board = ctx.agentTeams

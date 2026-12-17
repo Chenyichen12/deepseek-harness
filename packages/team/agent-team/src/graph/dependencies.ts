@@ -9,6 +9,41 @@ import { TaskOrder } from './order.ts'
 import { ProductIndex } from './products.ts'
 import { covers, sameInput } from './narrow.ts'
 
+/** Immutable inputs to the dependency graph, independent of the dispatch schedule. */
+export interface GraphInputs {
+  tasks: readonly TeamTaskSnapshot[]
+  waits?: readonly TeamResourceWait[]
+  products?: readonly TeamProduct[]
+}
+
+/** Reuse one graph while workers inspect the same board. Old revisions can be collected with their tasks. */
+export class DependencyCache {
+  private readonly indices = new WeakMap<GraphInputs['tasks'], {
+    waits: GraphInputs['waits']
+    products: GraphInputs['products']
+    index: DependencyIndex
+  }>()
+
+  /** Rebuild only when an input collection changes.
+   * @param board - current task, request and product snapshots.
+   * @returns the shared read-only index for these inputs.
+   */
+  get(board: GraphInputs): DependencyIndex {
+    const { tasks, waits, products } = board
+    const hit = this.indices.get(tasks)
+    if (hit && hit.waits === waits && hit.products === products) return hit.index
+    const index = new DependencyIndex(tasks, waits, products)
+    this.indices.set(tasks, { waits, products, index })
+    return index
+  }
+}
+
+interface FutureRead {
+  task: TeamTaskSnapshot
+  read: TeamResourceRead
+  writers: TeamTaskSnapshot[]
+}
+
 interface Link {
   edge: TeamGraphEdge
   scope?: TeamResource
@@ -54,12 +89,21 @@ export class DependencyIndex extends TaskOrder {
   constructor(tasks: readonly TeamTaskSnapshot[], waits: readonly TeamResourceWait[] = [], products: readonly TeamProduct[] = []) {
     super()
     this.products = new ProductIndex(products)
-    const future: { task: TeamTaskSnapshot; read: TeamResourceRead; writers: TeamTaskSnapshot[] }[] = []
     const pending = tasks.filter(task => task.status === 'pending')
     const live = tasks.filter(task => task.status !== 'completed' && task.status !== 'deleted')
     this.holders = new ResourceIndex(live.filter(holds))
     this.planned = new ResourceIndex(live.filter(task => !holds(task)))
     for (const task of tasks) this.byId.set(task.id, task)
+
+    const future = this.indexPending(pending)
+    this.protectWaitingReads(waits)
+    this.indexRequests(waits)
+    this.orderWriters(live, future)
+    this.eligible = pending.filter(task => !this.blockerCount(task.id))
+  }
+
+  private indexPending(pending: TeamTaskSnapshot[]): FutureRead[] {
+    const future: FutureRead[] = []
     for (const task of pending) {
       for (const id of task.blockedBy) {
         if (this.byId.get(id)?.status !== 'completed') {
@@ -95,6 +139,10 @@ export class DependencyIndex extends TaskOrder {
         }
       }
     }
+    return future
+  }
+
+  private protectWaitingReads(waits: readonly TeamResourceWait[]) {
     for (const wait of waits) {
       if (!wait.suspended) continue
       const task = this.byId.get(wait.taskId)
@@ -111,6 +159,9 @@ export class DependencyIndex extends TaskOrder {
         }
       }
     }
+  }
+
+  private indexRequests(waits: readonly TeamResourceWait[]) {
     for (const wait of waits) {
       const task = this.byId.get(wait.taskId)
       if (task?.status !== 'in_progress' || task.revision !== wait.revision) continue
@@ -119,7 +170,10 @@ export class DependencyIndex extends TaskOrder {
       if (issues.length) this.unavailable.set(task.id, issues)
       for (const b of this.blockers(proposal, task)) this.block(task, b, 'request')
     }
-    // A chain per scope suffices for write exclusion. Sibling files keep independent chains.
+  }
+
+  /** A chain per scope suffices for write exclusion. Sibling files keep independent chains. */
+  private orderWriters(live: TeamTaskSnapshot[], future: FutureRead[]) {
     const frontier = new ScopeIndex<{ id: TeamTaskId; scope: TeamResource }>()
     const order = live.map(task => ({ id: task.id, pressure: this.planned.writePressure(task) }))
       .sort((a, b) => a.pressure - b.pressure)
@@ -147,7 +201,6 @@ export class DependencyIndex extends TaskOrder {
       }
       for (const scope of writes) frontier.add(scope, scope.type + ':' + resourceId(scope), { id, scope })
     }
-    this.eligible = pending.filter(task => !this.blockerCount(task.id))
   }
 
   private select(task: TeamTaskSnapshot, read: TeamResourceRead, writers: TeamTaskSnapshot[]) {
@@ -207,49 +260,60 @@ export class DependencyIndex extends TaskOrder {
     this.link(b.task.id, task.id, reason, intersection(b.requested, b.held), b.fromAccess, b.toAccess, b.held)
   }
 
-  /** Existing grants take precedence. A new input still needs its planned producer. */
+  /** Existing grants take precedence. Only new inputs and outputs need checks against planned access. */
   private *blockers(proposal: TeamTaskSnapshot, current?: TeamTaskSnapshot): Generator<Blocker> {
     const old = current && targets(current)
     const next = targets(proposal)
     for (const toAccess of ['read', 'write'] as const) {
       const declarations: readonly TeamResourceRead[] = toAccess === 'read' ? next.reads : next.writes
       for (const requested of declarations) {
-        for (const fromAccess of ['read', 'write'] as const) {
-          if (fromAccess === 'read' && toAccess === 'read') continue
-          for (const task of this.holders.overlapping(requested, fromAccess)) {
-            if (task.id === proposal.id) continue
-            const grant = targets(task)
-            for (const held of fromAccess === 'read' ? grant.reads : grant.writes) {
-              if (overlaps(held, requested)) yield { task, requested, held, fromAccess, toAccess }
-            }
-          }
-        }
+        if (toAccess === 'write') yield* this.heldBlockers(proposal, requested, 'read', toAccess)
+        yield* this.heldBlockers(proposal, requested, 'write', toAccess)
         if (!old) continue
         if (requested.producer === undefined && typeof requested.version !== 'number' && old.writes.some(w => covers(w, requested))) continue
         if (toAccess === 'read') {
-          if (old.reads.some(r => sameInput(r, requested))) continue
-          const writers = this.planned.overlapping(requested, 'write')
-          const selection = this.select(proposal, requested, writers)
-          if (selection === 'current') continue
-          for (const task of writers) {
-            if (typeof selection === 'object' && (!('producer' in selection) || selection.producer !== task.id)) continue
-            for (const held of targets(task).writes) {
-              if (overlaps(held, requested)) yield { task, requested, held, fromAccess: 'write', toAccess }
-            }
-          }
+          if (!old.reads.some(r => sameInput(r, requested))) yield* this.producers(proposal, requested)
         } else {
-          const pins = new Set<{ task: TeamTaskSnapshot; read: TeamResourceRead }>()
-          this.waitingReads.collect(requested, pins)
-          for (const { task, read } of pins) {
-            if (task.id !== proposal.id) yield { task, requested, held: read, fromAccess: 'read', toAccess }
-          }
-          for (const task of this.planned.overlapping(requested, 'read')) {
-            const held = targets(task).reads.find(r => overlaps(r, requested) &&
-              this.select(task, r, this.planned.overlapping(r, 'write')) === 'current')
-            if (held && task.status === 'pending') yield { task, requested, held, fromAccess: 'read', toAccess }
-          }
+          yield* this.protectedReaders(proposal, requested)
         }
       }
+    }
+  }
+
+  private *heldBlockers(proposal: TeamTaskSnapshot, requested: TeamResource,
+    fromAccess: Blocker['fromAccess'], toAccess: Blocker['toAccess']): Generator<Blocker> {
+    for (const task of this.holders.overlapping(requested, fromAccess)) {
+      if (task.id === proposal.id) continue
+      const grant = targets(task)
+      for (const held of fromAccess === 'read' ? grant.reads : grant.writes) {
+        if (overlaps(held, requested)) yield { task, requested, held, fromAccess, toAccess }
+      }
+    }
+  }
+
+  private *producers(proposal: TeamTaskSnapshot, requested: TeamResourceRead): Generator<Blocker> {
+    const writers = this.planned.overlapping(requested, 'write')
+    const selection = this.select(proposal, requested, writers)
+    if (selection === 'current') return
+    for (const task of writers) {
+      if (typeof selection === 'object' && (!('producer' in selection) || selection.producer !== task.id)) continue
+      for (const held of targets(task).writes) {
+        if (overlaps(held, requested)) yield { task, requested, held, fromAccess: 'write', toAccess: 'read' }
+      }
+    }
+  }
+
+  private *protectedReaders(proposal: TeamTaskSnapshot, requested: TeamResource): Generator<Blocker> {
+    const pins = new Set<{ task: TeamTaskSnapshot; read: TeamResourceRead }>()
+    this.waitingReads.collect(requested, pins)
+    for (const { task, read } of pins) {
+      if (task.id !== proposal.id) yield { task, requested, held: read, fromAccess: 'read', toAccess: 'write' }
+    }
+    for (const task of this.planned.overlapping(requested, 'read')) {
+      if (task.status !== 'pending') continue
+      const held = targets(task).reads.find(r => overlaps(r, requested) &&
+        this.select(task, r, this.planned.overlapping(r, 'write')) === 'current')
+      if (held) yield { task, requested, held, fromAccess: 'read', toAccess: 'write' }
     }
   }
 

@@ -270,7 +270,6 @@ function applyTask(state: TeamProjectionState, task: TeamTaskSnapshot): TeamProj
     (prior || !state.tasks.some(parent => parent.id === task.parentTaskId && parent.status !== 'deleted'))) {
     throw new Error('Invalid Team task source')
   }
-  assertProducers(state.tasks, task.id, task.reads ?? [])
   assertTaskGraphCandidate(state.tasks, task)
   let nextTaskNumber = state.nextTaskNumber
   const match = numericTaskIdPattern.exec(task.id)

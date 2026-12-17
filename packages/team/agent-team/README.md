@@ -214,10 +214,13 @@ Task commits stay separate from Agent input waiting; [`wait_agent`](../../subage
 | [`src/lead/`](src/lead/) | Event triggers, FIFO delivery and decision strategies |
 | [`src/graph/holds.ts`](src/graph/holds.ts) | Resource wait measurements and next review deadline |
 | [`src/graph/products.ts`](src/graph/products.ts) | Version assignment, writer lookup and input selection |
+| [`src/graph/dependencies.ts`](src/graph/dependencies.ts) | Execution order and conflict checks. Dispatch and waiting workers share an index until tasks, requests or products change. |
 | [`src/task-updates.ts`](src/task-updates.ts) | Explicit edits, suspension, retries and cancellation |
 | [`src/task-products.ts`](src/task-products.ts) | Attribution of confirmed writes to live assignments |
 | [`src/workspace.ts`](src/workspace.ts) | Host path normalization for declarations and products |
-| [`src/task-board.ts`](src/task-board.ts) | Task CAS commands, DAG validation, and derived views |
+| [`src/task-transitions.ts`](src/task-transitions.ts) | Role checks and proposed task changes without side effects |
+| [`src/task-graph.ts`](src/task-graph.ts) | Explicit prerequisites, producer references and resource admission |
+| [`src/task-board.ts`](src/task-board.ts) | Revision checks, assignments, graph plans and conflict reporting |
 | [`src/journal.ts`](src/journal.ts) | Serialized Lead-log transactions and commit notification |
 | [`src/projection.ts`](src/projection.ts) | Replay of saved mode and task records, publishing the `agentTeam` client view |
 | [`src/task-view.ts`](src/task-view.ts) | Pure task readiness and write-overlap derivation shared by the task board and client view |

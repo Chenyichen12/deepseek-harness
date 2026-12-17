@@ -14,7 +14,6 @@ import { DEFAULT_WRITE_HOTSPOT_THRESHOLD } from './diagnostics.ts'
 import { TeamScheduler } from './scheduler.ts'
 import { TeamLeadPolicies, type TeamLeadPolicyRegistry } from './lead/policies.ts'
 import type { ResourceReviewPolicy } from './graph/holds.ts'
-import { DependencyIndex } from './graph/dependencies.ts'
 import { resources } from './resources.ts'
 import { TeamTaskBoard } from './task-board.ts'
 import { TaskUpdates } from './task-updates.ts'
@@ -317,7 +316,7 @@ export class TeamService extends TypertRemoteService {
   listResources(caller: Agent): TeamResourceView[] {
     if (!this.isEnabled(caller)) throw new TeamError('Enable Agent Teams first', 'TEAM_DISABLED')
     const state = this.journal.state(this.ctx.subagents.rootOf(caller))
-    return resources(new DependencyIndex(state.tasks, state.waits, state.products), state.waits)
+    return resources(this.journal.dependencies.get(state), state.waits)
   }
 
   /** Wait for a decision event or new Lead input without polling.

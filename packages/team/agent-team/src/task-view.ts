@@ -1,19 +1,9 @@
 /** Pure task-view derivation shared by the task board and the client projection. */
 
-import { DependencyIndex } from './graph/dependencies.ts'
+import type { DependencyIndex } from './graph/dependencies.ts'
 import { access } from './resources.ts'
 import type { TeamState } from './projection.ts'
 import type { TeamTaskSnapshot, TeamTaskView } from './types.ts'
-
-/**
- * Whether the explicit prerequisites of one task have completed.
- * @param state - Team state supplying sibling tasks.
- * @param task - durable task snapshot to test.
- * @returns whether the task has no incomplete blockers.
- */
-export function explicitPrerequisitesMet(state: TeamState, task: TeamTaskSnapshot): boolean {
-  return task.blockedBy.every(id => state.tasks.find(candidate => candidate.id === id)?.status === 'completed')
-}
 
 /**
  * Present current resource declarations, including directory writes from older snapshots.
@@ -23,7 +13,7 @@ export function explicitPrerequisitesMet(state: TeamState, task: TeamTaskSnapsho
  * @returns a detached task view.
  */
 export function projectTaskView(state: TeamState, task: TeamTaskSnapshot,
-  graph = new DependencyIndex(state.tasks, state.waits, state.products)): TeamTaskView {
+  graph: DependencyIndex): TeamTaskView {
   const request = state.waits?.find(w => w.taskId === task.id)
   const products = graph.products.producedBy(task.id)
   const versionIssues = graph.versionIssues(task.id)

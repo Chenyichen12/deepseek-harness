@@ -1,7 +1,6 @@
 /** Derive pressure from active grants, denied changes and runnable declarations. */
-import type { TeamState } from './projection.ts'
 import { ancestors, contains, holds, targets, resourceId } from './resources.ts'
-import { DependencyIndex } from './graph/dependencies.ts'
+import { DependencyIndex, type GraphInputs } from './graph/dependencies.ts'
 import type { TeamDiagnostics, TeamResource, TeamResourceId, TeamTaskId } from './types.ts'
 
 /** Minimum concurrent writer count for new schedules without an override. */
@@ -14,7 +13,7 @@ export const DEFAULT_WRITE_HOTSPOT_THRESHOLD = 5
  * @param graph - graph of the same revision when available.
  * @returns current dispatch opportunities and contention.
  */
-export function diagnose(state: Pick<TeamState, 'tasks' | 'waits' | 'products'>, available: number,
+export function diagnose(state: GraphInputs, available: number,
   writeHotspotThreshold: number, graph = new DependencyIndex(state.tasks, state.waits, state.products)): TeamDiagnostics {
   const scopes = new Map<TeamResourceId, { target: TeamResource; writers: Set<TeamTaskId> }>()
   const add = (id: TeamTaskId, targets: readonly TeamResource[]) => {

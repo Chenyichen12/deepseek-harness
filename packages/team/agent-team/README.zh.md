@@ -214,10 +214,13 @@ flowchart LR
 | [`src/lead/`](src/lead/) | 事件触发规则、FIFO 交付和处理策略 |
 | [`src/graph/holds.ts`](src/graph/holds.ts) | 资源等待指标与下一次提醒时间 |
 | [`src/graph/products.ts`](src/graph/products.ts) | 版本分配、写入者查询与输入选择 |
+| [`src/graph/dependencies.ts`](src/graph/dependencies.ts) | 执行顺序与冲突判断。调度器与等待中的 Worker 共用一份索引，任务、申请或产物变化后重新计算。 |
 | [`src/task-updates.ts`](src/task-updates.ts) | 主动申请、挂起、重试与取消 |
 | [`src/task-products.ts`](src/task-products.ts) | 将确认写入的产物归入当前任务 |
 | [`src/workspace.ts`](src/workspace.ts) | 统一任务声明与产物的宿主路径 |
-| [`src/task-board.ts`](src/task-board.ts) | 任务 CAS 命令、DAG 校验与派生视图 |
+| [`src/task-transitions.ts`](src/task-transitions.ts) | 校验角色权限并推导任务变更，不产生副作用 |
+| [`src/task-graph.ts`](src/task-graph.ts) | 校验显式依赖、产物来源和资源申请 |
+| [`src/task-board.ts`](src/task-board.ts) | 任务修订号校验、分派、图调整与冲突上报 |
 | [`src/journal.ts`](src/journal.ts) | 串行化的 Lead 日志事务与提交通知 |
 | [`src/projection.ts`](src/projection.ts) | 回放保存的模式与任务记录，发布 `agentTeam` 客户端视图 |
 | [`src/task-view.ts`](src/task-view.ts) | 任务板与客户端视图共用的纯任务就绪性和写入重叠推导 |

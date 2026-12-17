@@ -133,11 +133,11 @@ function TaskInfo({ task, t, paths, jump }: { task: TeamTaskView; t: Translator;
   }
   function accessRows(access: Pick<TeamTaskView, 'reads' | 'writes'>) {
     const rows: [TeamKey, TeamTaskView['reads']][] = [
-      ['reads', access.reads?.filter(read => read.version !== 'current')],
-      ['readsCurrent', access.reads?.filter(read => read.version === 'current')],
+      ['reads', access.reads.filter(read => read.version !== 'current')],
+      ['readsCurrent', access.reads.filter(read => read.version === 'current')],
       ['writes', access.writes],
     ]
-    return rows.map(([key, resources]) => resources?.length ? <div key={key}>
+    return rows.map(([key, resources]) => resources.length ? <div key={key}>
       <strong>{t(key)}</strong>{' '}
       {resources.map(({ path, version, producer }, index) => <Fragment key={path}>
         {index > 0 && ', '}{pathLink(path)}

@@ -8,10 +8,13 @@ import type { TeamProjectionState, TeamState } from './projection.ts'
 
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { TeamId, TeamTaskSnapshot } from './types.ts'
+import { DependencyCache } from './graph/dependencies.ts'
 import { TeamError } from './error.ts'
 
 /** Owns per-Lead transaction order and committed Team event publication. */
 export class TeamJournal {
+  /** Index for host-side reads and grants on immutable snapshots from this journal. */
+  readonly dependencies = new DependencyCache()
   private readonly tails = new Map<SessionId, Promise<void>>()
   private readonly changes = new WeakMap<Agent, AbortController>()
 

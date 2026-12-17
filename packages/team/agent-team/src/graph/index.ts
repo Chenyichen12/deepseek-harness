@@ -4,15 +4,9 @@ import { TeamError } from '../error.ts'
 import { type access, holds, overlaps, targets } from '../resources.ts'
 import type {
   TeamGraphEdge, TeamGraphHold, TeamGraphNode, TeamGraphQuery, TeamGraphResult, TeamGraphSummary, TeamGraphView, TeamResource,
-  TeamProduct, TeamResourceWait, TeamTaskId, TeamTaskSnapshot,
+  TeamTaskId, TeamTaskSnapshot,
 } from '../types.ts'
-import { DependencyIndex } from './dependencies.ts'
-
-interface Board {
-  tasks: readonly TeamTaskSnapshot[]
-  waits?: readonly TeamResourceWait[]
-  products?: readonly TeamProduct[]
-}
+import { DependencyIndex, type GraphInputs } from './dependencies.ts'
 
 function mode(resource: TeamResource, grant: ReturnType<typeof access>): TeamGraphNode['access'] {
   if (grant.writes.some(w => overlaps(w, resource))) return 'write'
@@ -32,7 +26,7 @@ export class TaskResourceGraph {
    * @param board - captured declarations and outstanding edit requests.
    * @param threshold - number of distinct live writers needed to flag a hotspot.
    */
-  constructor(private readonly board: Board, private readonly threshold: number) {
+  constructor(private readonly board: GraphInputs, private readonly threshold: number) {
     this.index = new DependencyIndex(board.tasks, board.waits, board.products)
     const { ready, dependencyBlocked, resourceBlocked, hotspots } = diagnose(board, 0, threshold, this.index)
     const components = this.index.cycles()

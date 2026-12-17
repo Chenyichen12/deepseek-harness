@@ -2,7 +2,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { TeamError } from './error.ts'
-import { DependencyIndex } from './graph/dependencies.ts'
 import type { TeamJournal } from './journal.ts'
 import type { TeamTaskBoard } from './task-board.ts'
 import type { TeamTaskView, UpdateTeamTaskRequest } from './types.ts'
@@ -77,7 +76,7 @@ export class TaskUpdates {
       if (!wait || task?.ownerId !== caller.id || task.revision !== request.expectedRevision) {
         throw new TeamError('The assignment changed while waiting. Stop work and check the board.', 'TEAM_TASK_STALE_REVISION')
       }
-      const graph = new DependencyIndex(state.tasks, state.waits, state.products)
+      const graph = this.journal.dependencies.get(state)
       if (!graph.blockerCount(task.id) || graph.versionIssues(task.id).length) return
       const wake = AbortSignal.any([change, signal])
       if (!wake.aborted) await new Promise<void>((resolve) => {

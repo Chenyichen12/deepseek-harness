@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { TaskResourceGraph } from '../src/graph/index.ts'
-import { DependencyIndex } from '../src/graph/dependencies.ts'
+import { DependencyCache, DependencyIndex } from '../src/graph/dependencies.ts'
 import { planDispatch } from '../src/graph/dispatch.ts'
 import { TeamTaskId, type TeamResource, type TeamResourceRead, type TeamTaskSnapshot } from '../src/types.ts'
 
@@ -22,6 +22,28 @@ const shared = task('shared', [input], [])
 const queued = task('other', [], [other])
 
 describe('resource-derived task order', () => {
+  it('shares a graph across waiting workers and refreshes it for requests, products and task revisions', () => {
+    const cache = new DependencyCache()
+    const consumer = { ...task('consumer', [], []), status: 'in_progress' } as const
+    const tasks = [consumer, writer]
+    const initial = cache.get({ tasks })
+    expect(initial.eligible).toEqual([writer])
+    const waits = [{ taskId: consumer.id, revision: consumer.revision, suspended: true as const,
+      reads: [{ ...input, version: 1 }], writes: [] }]
+    const waiting = cache.get({ tasks, waits })
+    expect(waiting.unmet(consumer.id)).toEqual([writer.id])
+    expect(cache.get({ tasks, waits })).toBe(waiting)
+
+    const products = [{ resource: input, version: 1, taskId: writer.id }]
+    const available = cache.get({ tasks, waits, products })
+    expect(available.unmet(consumer.id)).toEqual([])
+    expect(available.unmet(writer.id)).toEqual([consumer.id])
+    const finished = [{ ...consumer, status: 'completed' as const, revision: 2 }, writer]
+    expect(cache.get({ tasks: finished, waits, products }).eligible).toEqual([writer])
+    expect(cache.get({ tasks, waits, products })).toBe(available)
+    expect(waiting.unmet(consumer.id)).toEqual([writer.id])
+  })
+
   it('orders producers before both readers independently of publication order, then admits both', () => {
     for (const tasks of [[reader, writer, shared], [writer, reader, shared], [reader, shared, writer]]) {
       const graph = new TaskResourceGraph({ tasks }, 5)

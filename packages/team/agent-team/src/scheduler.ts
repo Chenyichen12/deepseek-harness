@@ -11,7 +11,7 @@ import { TeamError } from './error.ts'
 import type { TeamJournal } from './journal.ts'
 import { access, holds } from './resources.ts'
 import { diagnose } from './diagnostics.ts'
-import { DependencyIndex } from './graph/dependencies.ts'
+import type { DependencyIndex } from './graph/dependencies.ts'
 import { planDispatch } from './graph/dispatch.ts'
 import type { ResourceHoldTracker, ResourceReviewPolicy } from './graph/holds.ts'
 import type { TeamDiagnostics, TeamSchedule, TeamScheduleWaitResult, TeamTaskGrant, TeamTaskId, TeamTaskSnapshot } from './types.ts'
@@ -95,7 +95,7 @@ export class TeamScheduler {
     const { status, revision } = this.scheduleState(state.schedule)
     if (this.root.inbox.nextStep.length) return { status, revision, inputPending: true }
     if (this.active && this.decisions.needsRefresh(state)) {
-      const graph = new DependencyIndex(state.tasks, state.waits, state.products)
+      const graph = this.journal.dependencies.get(state)
       this.advise(graph, this.capacity(state.tasks).slots, status, state.schedule?.reason)
     }
     const decision = this.decisions.take({ status, revision }, this.active ? undefined : state)
@@ -156,7 +156,8 @@ export class TeamScheduler {
     const current = state.schedule
     const capacity = this.ctx.subagents.capacityOf(this.root)
     const admitting = [...this.starting].filter(id => !this.ctx.agents.get(id)).length
-    const diagnostics = diagnose(state, Math.max(0, capacity.limit - capacity.running - admitting), this.writeHotspotThreshold)
+    const diagnostics = diagnose(state, Math.max(0, capacity.limit - capacity.running - admitting),
+      this.writeHotspotThreshold, this.journal.dependencies.get(state))
     return { ...current, ...capacity, ...diagnostics, writeHotspotThreshold: this.writeHotspotThreshold, ...this.scheduleState(current) }
   }
 
@@ -277,7 +278,7 @@ export class TeamScheduler {
         const state = this.journal.state(root)
         if (!this.active || !state.enabled) return
         const { holders, idle, slots } = this.capacity(state.tasks)
-        const graph = new DependencyIndex(state.tasks, state.waits, state.products)
+        const graph = this.journal.dependencies.get(state)
         const suspended = new Set(state.waits?.filter(w => w.suspended).map(w => w.taskId))
         const resuming = [...suspended].filter((id) => {
           const owner = graph.task(id).ownerId
