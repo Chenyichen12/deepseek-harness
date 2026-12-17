@@ -13,7 +13,7 @@ description: "团队任务要求声明读写资源，领取有冲突的任务会
 
 ## 迁移
 
-1. 将 `team_task_create` 的 `write_scopes` 改为 `writes`，每项形如 `{"kind":"path","type":"directory","path":"src"}`。即使没有资源也要传入空的 `reads` 和 `writes` 数组。使用相同字段编辑任务。
+1. 将 `team_task_create` 的 `write_scopes` 改为 `writes`，每项形如 `{"kind":"path","type":"directory","path":"src"}`。即使没有资源也要传入空的 `reads` 和 `writes` 数组。使用相同字段编辑任务。 宿主创建或更新任务时也使用 `writes`。在 `TeamTaskView` 和工具结果中，用 `writes` 取代 `writeScopes`，用 `resourceBlockedBy` 和 `conflicts` 取代 `writeScopeWarnings`。
 2. 需要在待执行的写入前读取时，在读取声明中指定 `"version":"current"`。默认读取等待计划中的输出。参见[读取版本记录](../../../persistence-changes/2026-12-16-team-read-version.zh.md)。
 3. 在工具或程序访问新路径前用 `team_task_update` 主动申请。Worker 编辑默认等待授权，后续更新使用返回的修订号。如需立即收到 `TEAM_RESOURCE_CONFLICT` 再协商，请设置 `wait_for_resources: false`。处理 `dispatching`、`failed` 及进行中任务的 `suspended` 标志。
 4. 使用 `team_graph` 核对执行顺序，用 `team_resource_list` 核对占用者。要移除输出，修改写入声明，或通过 `yield` 提交新声明并让出任务。负责人可通过 `team_schedule_start` 启动自动调度。

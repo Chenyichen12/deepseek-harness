@@ -58,7 +58,7 @@ describe('task-board browser plugin', () => {
                 {
                   id: 'task-1', revision: 1, subject: 'Build', description: 'Details',
                   status: 'in_progress', ownerId: sid, ownerName: 'lead',
-                  blockedBy: [], writeScopes: [], ready: true, writeScopeWarnings: [],
+                  blockedBy: [], reads: [], writes: [], ready: true,
                 },
               ],
             },

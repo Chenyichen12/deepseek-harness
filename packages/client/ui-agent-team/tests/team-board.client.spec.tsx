@@ -33,9 +33,9 @@ const baseTask: TeamTask = {
   ownerId: SESSION,
   ownerName: 'lead',
   blockedBy: [],
-  writeScopes: ['src'],
+  reads: [],
+  writes: [],
   ready: false,
-  writeScopeWarnings: ['write scopes overlap with task-2'],
 }
 
 function useProjectionOf(team: TeamProjection | undefined): TeamTaskContentProps['useProjection'] {

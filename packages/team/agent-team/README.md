@@ -236,7 +236,7 @@ Peer messaging, Steer delivery, cold resume, and sender framing belong to the su
 
 ### Shared task board
 
-Tasks are complete versioned snapshots. Mutations require `expectedRevision`; stale updates report `TEAM_TASK_STALE_REVISION`. Numeric `task-<n>` ids stay within the safe-integer range. Deleted tasks remain replay tombstones but do not consume `maxTasks` or appear in `listTasks()`. Historical `writeScopes` act as directory writes.
+Tasks are complete versioned snapshots. Mutations require `expectedRevision`; stale updates report `TEAM_TASK_STALE_REVISION`. Numeric `task-<n>` ids stay within the safe-integer range. Deleted tasks remain replay tombstones but do not consume `maxTasks` or appear in `listTasks()`. Historical `writeScopes` become directory writes on read. Task views always include `reads` and `writes`. `resourceBlockedBy` names prerequisites and `conflicts` identifies contested paths and holders.
 
 ### Durability model
 

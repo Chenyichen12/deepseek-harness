@@ -24,6 +24,7 @@ import type { TeamProjectionState } from '../src/projection.ts'
 import { TestSessionQuery } from './test-session-query.ts'
 
 const SIGNAL = new AbortController().signal
+const directory = (path: string) => ({ kind: 'path', type: 'directory', path }) as const
 const roots: string[] = []
 const contexts: Context[] = []
 
@@ -552,15 +553,15 @@ describe('Team shared task DAG', () => {
     const first = await ctx.agentTeams.createTask(alpha, {
       subject: 'first',
       description: 'first task',
-      writeScopes: ['src', './src', 'src'],
+      writes: [directory('src'), directory('./src'), directory('src')],
     })
     const second = await ctx.agentTeams.createTask(beta, {
       subject: 'second',
       description: 'second task',
       blockedBy: [first.id],
-      writeScopes: ['src/feature'],
+      writes: [directory('src/feature')],
     })
-    expect(first.writeScopes).toEqual(['src'])
+    expect(first.writes).toEqual([directory('src')])
     await expect(ctx.agentTeams.updateTask(beta, {
       taskId: second.id,
       expectedRevision: second.revision,
@@ -579,7 +580,7 @@ describe('Team shared task DAG', () => {
     })).rejects.toMatchObject({ code: 'TEAM_TASK_ALREADY_CLAIMED' })
     expect(ctx.agentTeams.getTask(beta, second.id)).toMatchObject({
       ready: false,
-      writeScopeWarnings: [`write scopes overlap with ${first.id}`],
+      conflicts: [{ taskId: first.id, access: 'write', resource: 'path:src/feature' }],
     })
     await expect(ctx.agentTeams.updateTask(beta, {
       taskId: first.id,
@@ -618,13 +619,12 @@ describe('Team shared task DAG', () => {
     await Promise.all([waitNoAgent(ctx, alpha.id), waitNoAgent(ctx, beta.id)])
   })
 
-  it.each(['complete', 'delete'] as const)('removes overlap warnings after %s', async (action) => {
+  it.each(['complete', 'delete'] as const)('clears resolved conflicts and keeps them clear after %s', async (action) => {
     const { ctx, lead } = await setup([])
-    const active = await ctx.agentTeams.createTask(lead, { subject: 'active', description: 'active', writeScopes: ['src'] })
+    const active = await ctx.agentTeams.createTask(lead, { subject: 'active', description: 'active', writes: [directory('src')] })
     await ctx.agentTeams.updateTask(lead, { taskId: active.id, expectedRevision: 1, action: 'claim' })
-    const task = await ctx.agentTeams.createTask(lead, { subject: 'overlap', description: 'overlap', writeScopes: ['src/feature'] })
-    const warnings = [`write scopes overlap with ${active.id}`]
-    expect(task.writeScopeWarnings).toEqual(warnings)
+    const task = await ctx.agentTeams.createTask(lead, { subject: 'overlap', description: 'overlap', writes: [directory('src/feature')] })
+    expect(task.conflicts).toMatchObject([{ taskId: active.id, access: 'write', resource: 'path:src/feature' }])
     await expect(ctx.agentTeams.updateTask(lead, { taskId: task.id, expectedRevision: task.revision, action: 'claim' }))
       .rejects.toMatchObject({ code: 'TEAM_RESOURCE_CONFLICT' })
     await ctx.agentTeams.updateTask(lead, { taskId: active.id, expectedRevision: 2, action: 'release' })
@@ -632,12 +632,11 @@ describe('Team shared task DAG', () => {
       .rejects.toMatchObject({ code: 'TEAM_TASK_BLOCKED' })
     await ctx.agentTeams.updateTask(lead, { taskId: active.id, expectedRevision: 3, action: 'edit', writes: [] })
     const claimed = await ctx.agentTeams.updateTask(lead, { taskId: task.id, expectedRevision: task.revision, action: 'claim' })
-    expect(claimed.writeScopeWarnings).toEqual([])
+    expect(claimed.conflicts).toBeUndefined()
     const finished = await ctx.agentTeams.updateTask(lead, { taskId: task.id, expectedRevision: claimed.revision, action })
-    expect(finished.writeScopeWarnings).toEqual([])
-    expect(ctx.agentTeams.getTask(lead, task.id).writeScopeWarnings).toEqual([])
-    expect(ctx.agentTeams.listTasks(lead).find(item => item.id === task.id)?.writeScopeWarnings).toEqual(action === 'delete' ? undefined : [])
-    expect(ctx.agentTeams.getTask(lead, active.id).writeScopeWarnings).toEqual([])
+    expect(finished.conflicts).toBeUndefined()
+    expect(ctx.agentTeams.getTask(lead, task.id).conflicts).toBeUndefined()
+    expect(ctx.agentTeams.getTask(lead, active.id).conflicts).toBeUndefined()
     if (action === 'complete') {
       const reopened = await ctx.agentTeams.updateTask(lead, { taskId: task.id, expectedRevision: finished.revision, action: 'reopen' })
       expect(reopened.ready).toBe(true)
@@ -673,7 +672,7 @@ describe('Team shared task DAG', () => {
     })).rejects.toMatchObject({ code: 'TEAM_INVALID_ARGUMENT' })
     for (const scope of ['', '.', '..', '/root', 'C:\\root', 'C:root', 'a//b', 'a/../b']) {
       await expect(ctx.agentTeams.createTask(lead, {
-        subject: 'scope', description: 'scope', writeScopes: [scope],
+        subject: 'scope', description: 'scope', writes: [directory(scope)],
       })).rejects.toMatchObject({ code: 'TEAM_INVALID_WRITE_SCOPE' })
     }
   })
@@ -814,12 +813,12 @@ describe('Team shared task DAG', () => {
       taskId: task.id,
       expectedRevision: description.revision,
       action: 'edit',
-      writeScopes: ['src/nested'],
+      writes: [directory('src/nested')],
     })
     expect(scopes).toMatchObject({
       subject: 'edited subject',
       description: 'edited description',
-      writeScopes: ['src/nested'],
+      writes: [directory('src/nested')],
     })
     await started.dispose()
     await waitNoAgent(ctx, editor.id)
@@ -834,13 +833,13 @@ describe('Team shared task DAG', () => {
       taskId: task.id, expectedRevision: unassigned.revision, action: 'edit', writes: [],
     })
     const broad = await ctx.agentTeams.createTask(lead, {
-      subject: 'broad scope', description: 'broad scope', writeScopes: ['src'],
+      subject: 'broad scope', description: 'broad scope', writes: [directory('src')],
     })
     const narrow = await ctx.agentTeams.createTask(lead, {
-      subject: 'narrow scope', description: 'narrow scope', writeScopes: ['src/nested'],
+      subject: 'narrow scope', description: 'narrow scope', writes: [directory('src/nested')],
     })
     const disjoint = await ctx.agentTeams.createTask(lead, {
-      subject: 'disjoint scope', description: 'disjoint scope', writeScopes: ['docs'],
+      subject: 'disjoint scope', description: 'disjoint scope', writes: [directory('docs')],
     })
     await ctx.agentTeams.updateTask(lead, {
       taskId: broad.id, expectedRevision: broad.revision, action: 'claim',
@@ -851,8 +850,7 @@ describe('Team shared task DAG', () => {
     await ctx.agentTeams.updateTask(lead, {
       taskId: disjoint.id, expectedRevision: disjoint.revision, action: 'claim',
     })
-    expect(ctx.agentTeams.getTask(lead, narrow.id).writeScopeWarnings)
-      .toEqual([`write scopes overlap with ${broad.id}`])
+    expect(ctx.agentTeams.getTask(lead, narrow.id).conflicts).toMatchObject([{ taskId: broad.id, access: 'write' }])
 
     await ctx.agentTeams.updateTask(lead, { taskId: broad.id, expectedRevision: 2, action: 'release' })
     const rootAssigned = await ctx.agentTeams.updateTask(lead, {
@@ -1226,8 +1224,8 @@ describe('Team resource graph', () => {
     const { ctx, lead } = await setup([])
     const board = ctx.agentTeams
     const worker = await resident(ctx, lead, 'planner')
-    const first = await board.createTask(worker, { subject: 'one', description: 'one', writeScopes: ['src'] })
-    const second = await board.createTask(worker, { subject: 'two', description: 'two', writeScopes: ['src'] })
+    const first = await board.createTask(worker, { subject: 'one', description: 'one', writes: [directory('src')] })
+    const second = await board.createTask(worker, { subject: 'two', description: 'two', writes: [directory('src')] })
     const changes = [
       { taskId: first.id, expectedRevision: 1, writes: [left] },
       { taskId: second.id, expectedRevision: 1, writes: [right] },
@@ -1257,7 +1255,7 @@ describe('Team resource graph', () => {
     const worker = await resident(ctx, lead, 'producer')
     const docs = { kind: 'path', type: 'directory', path: 'docs', version: 'current' } as const
     const holding = await board.createTask(worker, {
-      subject: 'generate', description: 'generate both modules', reads: [docs], writeScopes: ['src'],
+      subject: 'generate', description: 'generate both modules', reads: [docs], writes: [directory('src')],
     })
     await board.updateTask(worker, { taskId: holding.id, action: 'claim', expectedRevision: 1 })
     const released = await board.createTask(lead, { subject: 'read left', description: 'inspect', reads: [left] })
@@ -1397,9 +1395,11 @@ describe('Team worker updates', () => {
     const { ctx, lead } = await setup([])
     const worker = await resident(ctx, lead, 'discoverer')
     const board = ctx.agentTeams
-    const task = await board.createTask(lead, { subject: 'work', description: 'work', phase: 'Build', writeScopes: ['src'] })
+    const task = await board.createTask(lead, { subject: 'work', description: 'work', phase: 'Build', writes: [directory('src')] })
     await board.updateTask(worker, { action: 'claim', taskId: task.id, expectedRevision: 1 })
-    const dep = await board.createTask(worker, { subject: 'prep', description: 'prep', parentTaskId: task.id, writeScopes: ['src/a'] })
+    const dep = await board.createTask(worker, {
+      subject: 'prep', description: 'prep', parentTaskId: task.id, writes: [directory('src/a')],
+    })
     expect(dep.phase).toBe('Build')
     const change = {
       action: 'set_dependencies', taskId: task.id, expectedRevision: 2, blockedBy: [dep.id], output: 'partial work',
@@ -1422,12 +1422,12 @@ describe('Team worker updates', () => {
     const { ctx, lead } = await setup([])
     const board = ctx.agentTeams
     const worker = await resident(ctx, lead, 'requester')
-    const a = await board.createTask(lead, { subject: 'a', description: 'a', writeScopes: ['src/a'] })
-    const b = await board.createTask(lead, { subject: 'b', description: 'b', writeScopes: ['src/b'] })
+    const a = await board.createTask(lead, { subject: 'a', description: 'a', writes: [directory('src/a')] })
+    const b = await board.createTask(lead, { subject: 'b', description: 'b', writes: [directory('src/b')] })
     await board.updateTask(worker, { action: 'claim', taskId: a.id, expectedRevision: 1 })
     await board.updateTask(lead, { action: 'claim', taskId: b.id, expectedRevision: 1 })
     const notice = vi.spyOn(lead, 'steer').mockImplementation(() => undefined)
-    const edit = { taskId: a.id, action: 'edit', expectedRevision: 2, writeScopes: ['src'] } as const
+    const edit = { taskId: a.id, action: 'edit', expectedRevision: 2, writes: [directory('src')] } as const
     await expect(board.updateTask(worker, edit)).rejects.toMatchObject({ code: 'TEAM_RESOURCE_CONFLICT' })
     expect(notice).not.toHaveBeenCalled()
     const help = { taskId: a.id, action: 'escalate', description: 'unable to split', expectedRevision: 2 } as const
@@ -1440,7 +1440,7 @@ describe('Team worker updates', () => {
     await expect(board.updateTask(worker, help)).rejects.toMatchObject({ code: 'TEAM_TASK_INVALID_TRANSITION' })
     const granted = await board.updateTask(worker, edit)
     expect(granted.conflicts).toBeUndefined()
-    expect(granted.writeScopes).toEqual(['src'])
+    expect(granted.writes).toEqual([directory('src')])
   })
 })
 
@@ -1471,7 +1471,7 @@ describe('Team automatic dispatch', () => {
     const { ctx, lead } = await setup(['hang', 'hang', 'hang'], { resourceReviewBudgetMs: 0 })
     const board = ctx.agentTeams
     const add = (subject: string) => board.createTask(lead, {
-      subject, description: subject, writeScopes: ['src/' + subject],
+      subject, description: subject, writes: [directory('src/' + subject)],
     })
     const [a, b, c] = await Promise.all([add('a'), add('b'), add('c')])
     await board.schedule(lead, 'start')
@@ -1479,7 +1479,7 @@ describe('Team automatic dispatch', () => {
     const task = board.getTask(lead, a.id)
     const worker = await waitRunning(ctx, task.ownerId!)
     const target = { taskId: a.id, expectedRevision: task.revision }
-    await expect(board.updateTask(worker, { ...target, action: 'edit', writeScopes: ['src'] }))
+    await expect(board.updateTask(worker, { ...target, action: 'edit', writes: [directory('src')] }))
       .rejects.toMatchObject({ code: 'TEAM_RESOURCE_CONFLICT' })
     const help = () => board.updateTask(worker, { ...target, action: 'escalate', description: 'owners cannot yield' })
     const suppress = board.leadPolicies.registerTrigger('worker_escalation', { matches: () => false })
@@ -1517,7 +1517,7 @@ describe('Team automatic dispatch', () => {
     }
     vi.spyOn(lead, 'steer').mockImplementation(() => undefined)
     for (const taskId of edits) {
-      await expect(board.updateTask(lead, { taskId, action: 'edit', expectedRevision: 2, writeScopes: ['shared'] }))
+      await expect(board.updateTask(lead, { taskId, action: 'edit', expectedRevision: 2, writes: [directory('shared')] }))
         .rejects.toMatchObject({ code: 'TEAM_RESOURCE_CONFLICT' })
     }
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('resource_cycle'))
@@ -1602,8 +1602,8 @@ describe('Team automatic dispatch', () => {
   it('blocks concurrent waits, lets a strategy retry its head and restores a disposed policy', async () => {
     const { ctx, lead } = await setup(['hang'])
     const board = ctx.agentTeams
-    await board.createTask(lead, { subject: 'first', description: 'first', writeScopes: ['src'] })
-    await board.createTask(lead, { subject: 'second', description: 'second', writeScopes: ['src'] })
+    await board.createTask(lead, { subject: 'first', description: 'first', writes: [directory('src')] })
+    await board.createTask(lead, { subject: 'second', description: 'second', writes: [directory('src')] })
     await board.schedule(lead, 'start')
     const waiting = board.wait(lead, SIGNAL)
     await expect(board.wait(lead, SIGNAL)).rejects.toMatchObject({ code: 'TEAM_WAIT_IN_PROGRESS' })
@@ -1662,7 +1662,7 @@ describe('Team automatic dispatch', () => {
     const board = ctx.agentTeams
     const info = vi.spyOn(ctx.logger, 'info')
     const publications = () => info.mock.calls.filter(([line]) => typeof line === 'string' && line.startsWith('team/lead-event '))
-    const writer = (subject: string) => board.createTask(lead, { subject, description: subject, writeScopes: [subject] })
+    const writer = (subject: string) => board.createTask(lead, { subject, description: subject, writes: [directory(subject)] })
     await writer('a')
     const pending = await writer('a')
     await board.schedule(lead, 'start')
@@ -1837,7 +1837,7 @@ describe('Team automatic dispatch', () => {
     const { ctx, lead } = await setup([])
     const board = ctx.agentTeams
     const add = (subject: string, blockedBy: TeamTaskId[] = []) => board.createTask(lead, {
-      subject, description: subject, writeScopes: ['src', 'src/shared'], blockedBy,
+      subject, description: subject, writes: [directory('src'), directory('src/shared')], blockedBy,
     })
     const first = await add('first')
     await board.updateTask(lead, { action: 'claim', taskId: first.id, expectedRevision: 1 })
@@ -1866,8 +1866,8 @@ describe('Team automatic dispatch', () => {
     const { ctx, lead } = await setup(['hang', 'hang'], { writeHotspotThreshold: 2 })
     const board = ctx.agentTeams
     const info = vi.spyOn(ctx.logger, 'info')
-    const a = await board.createTask(lead, { subject: 'a', description: 'first', writeScopes: ['src'] })
-    const b = await board.createTask(lead, { subject: 'b', description: 'second', writeScopes: ['src'] })
+    const a = await board.createTask(lead, { subject: 'a', description: 'first', writes: [directory('src')] })
+    const b = await board.createTask(lead, { subject: 'b', description: 'second', writes: [directory('src')] })
     await expect(board.schedule(lead, 'start', undefined, '  ')).rejects.toMatchObject({ code: 'TEAM_INVALID_ARGUMENT' })
     await board.schedule(lead, 'start', undefined, 'Ship both modules')
     await vi.waitFor(() => { expect(board.getTask(lead, a.id).status).toBe('in_progress') })
@@ -1879,8 +1879,8 @@ describe('Team automatic dispatch', () => {
     const pressure = () => info.mock.calls.filter(([line]) => typeof line === 'string' && line.startsWith('team/pressure '))
     await vi.waitFor(() => { expect(pressure()).toHaveLength(1) })
     await board.updateTask(lead, { taskId: b.id, expectedRevision: 1, action: 'edit', description: 'other module' })
-    await board.updateTask(lead, { taskId: b.id, expectedRevision: 2, action: 'edit', writeScopes: ['src/b'] })
-    await board.updateTask(child, { taskId: a.id, expectedRevision: 3, action: 'edit', writeScopes: ['src/a'] })
+    await board.updateTask(lead, { taskId: b.id, expectedRevision: 2, action: 'edit', writes: [directory('src/b')] })
+    await board.updateTask(child, { taskId: a.id, expectedRevision: 3, action: 'edit', writes: [directory('src/a')] })
     await vi.waitFor(() => { expect(board.getTask(lead, b.id).status).toBe('in_progress') })
     expect(await board.schedule(lead, 'status')).toMatchObject({ running: 2, resourceBlocked: 0, hotspots: [] })
     expect(board.listTasks(lead)).toHaveLength(2)
@@ -1890,8 +1890,8 @@ describe('Team automatic dispatch', () => {
   it('requeues an unsent reservation when the selected idle worker leaves during flush', async () => {
     const { ctx, lead } = await setup(['hang', 'hang'])
     const board = ctx.agentTeams
-    const a = await board.createTask(lead, { subject: 'first', description: 'first', writeScopes: [] })
-    const b = await board.createTask(lead, { subject: 'next', description: 'next', blockedBy: [a.id], writeScopes: [] })
+    const a = await board.createTask(lead, { subject: 'first', description: 'first', writes: [] })
+    const b = await board.createTask(lead, { subject: 'next', description: 'next', blockedBy: [a.id], writes: [] })
     await board.schedule(lead, 'start')
     await vi.waitFor(() => { expect(board.getTask(lead, a.id).status).toBe('in_progress') })
     const child = await waitRunning(ctx, board.getTask(lead, a.id).ownerId!)
@@ -2063,7 +2063,7 @@ describe('Team automatic dispatch', () => {
 
   it('keeps the reservation when a worker exits without completing until it has stopped', async () => {
     const { ctx, lead, adapter } = await setup([textResponse('Unable to finish')])
-    const task = await ctx.agentTeams.createTask(lead, { subject: 'Worker', description: 'run', writeScopes: ['src'] })
+    const task = await ctx.agentTeams.createTask(lead, { subject: 'Worker', description: 'run', writes: [directory('src')] })
     await ctx.agentTeams.schedule(lead, 'start')
     await vi.waitFor(() => { expect(ctx.agentTeams.getTask(lead, task.id).status).toBe('failed') })
     expect(ctx.agentTeams.listResources(lead)[0]?.writers).toEqual([])
@@ -2077,7 +2077,7 @@ describe('Team automatic dispatch', () => {
   it('matches directory holds against child files without blocking sibling paths', async () => {
     const { ctx, lead } = await setup([])
     const board = ctx.agentTeams
-    const write = await board.createTask(lead, { subject: 'Write', description: 'Update', writeScopes: ['src/team'] })
+    const write = await board.createTask(lead, { subject: 'Write', description: 'Update', writes: [directory('src/team')] })
     await board.updateTask(lead, { taskId: write.id, action: 'claim', expectedRevision: 1 })
     const read = (path: string) => board.createTask(lead, {
       subject: 'Read', description: 'Inspect', reads: [{ kind: 'path', path, type: 'file' }], writes: [],

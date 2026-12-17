@@ -1044,7 +1044,7 @@ describe('web e2e: persisted subagent conversation and human continuation', () =
     onTestFinished(() => scaffold.ctx.agentTeams.setEnabled(parent, enabled))
     await scaffold.ctx.agentTeams.setEnabled(parent, true)
     await scaffold.ctx.agentTeams.createTask(parent, {
-      subject: 'Root-only shared task', description: 'Inspect from the root conversation.', writeScopes: [],
+      subject: 'Root-only shared task', description: 'Inspect from the root conversation.', writes: [],
     })
     await page.getByRole('tree', { name: 'Sessions' })
       .getByRole('treeitem', { name: /Ask a research subagent to/ }).click()

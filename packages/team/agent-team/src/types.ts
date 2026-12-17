@@ -328,11 +328,14 @@ export interface TeamTaskSnapshot extends TaskDetails {
   /** Immutable agent path captured at assignment; absent on unnamed historical owners. */
   readonly ownerName?: string
   readonly blockedBy: TeamTaskId[]
+  /** Directory prefixes for older records. Current writers mirror the paths in writes. */
   readonly writeScopes: string[]
 }
 
 /** Runtime-enriched task view returned to tools and hosts. */
-export interface TeamTaskView extends TaskDetails {
+export interface TeamTaskView extends Omit<TeamTaskSnapshot, 'writeScopes'> {
+  readonly reads: TeamResourceRead[]
+  readonly writes: TeamResource[]
   /** Latest observed product per resource, even after the task drops its grant. */
   readonly products?: TeamResourceWrite[]
   readonly suspended?: true
@@ -341,18 +344,7 @@ export interface TeamTaskView extends TaskDetails {
   readonly conflicts?: TeamConflict[]
   /** Unfinished resource prerequisites, derived from the live declarations. */
   readonly resourceBlockedBy?: TeamTaskId[]
-  readonly id: TeamTaskId
-  readonly revision: number
-  readonly subject: string
-  readonly description: string
-  readonly status: TeamTaskStatus
-  readonly blockedBy: TeamTaskId[]
-  readonly writeScopes: string[]
-  readonly ownerId?: SessionId
-  /** Immutable agent path captured at assignment; absent on unnamed historical owners. */
-  readonly ownerName?: string
   readonly ready: boolean
-  readonly writeScopeWarnings: string[]
 }
 
 /**
@@ -430,7 +422,6 @@ export interface CreateTeamTaskRequest {
   readonly blockedBy?: readonly TeamTaskId[]
   readonly reads?: readonly TeamResourceRead[]
   readonly writes?: readonly TeamResource[]
-  readonly writeScopes?: readonly string[]
 }
 
 /** Supported task mutation actions. */
@@ -460,7 +451,6 @@ export interface UpdateTeamTaskRequest {
   readonly blockedBy?: readonly TeamTaskId[]
   readonly reads?: readonly TeamResourceRead[]
   readonly writes?: readonly TeamResource[]
-  readonly writeScopes?: readonly string[]
   readonly owner?: SessionId
 }
 

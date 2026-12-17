@@ -875,7 +875,7 @@ describe('dsh-tool-team', () => {
   it('keeps omitted write scopes and clears explicit empty scopes on edit', async () => {
     const { ctx, lead } = await setup([])
     const task = await ctx.agentTeams.createTask(lead, {
-      subject: 'Draft', description: 'Task to edit', writeScopes: ['src/team'],
+      subject: 'Draft', description: 'Task to edit', writes: [{ kind: 'path', type: 'directory', path: 'src/team' }],
     })
 
     const edited = await execute(ctx, lead, 'team_task_update', {
@@ -883,13 +883,15 @@ describe('dsh-tool-team', () => {
     })
     expect(edited.isError, text(edited)).toBe(false)
     const editedTask = JSON.parse(text(edited)) as { revision: number }
-    expect(editedTask).toMatchObject({ subject: 'Edited', writeScopes: ['src/team'] })
+    expect(editedTask).toMatchObject({ subject: 'Edited', writes: [{ kind: 'path', type: 'directory', path: 'src/team' }] })
 
     const cleared = await execute(ctx, lead, 'team_task_update', {
       task_id: task.id, expected_revision: editedTask.revision, action: 'edit', writes: [],
     })
     expect(cleared.isError, text(cleared)).toBe(false)
-    expect(JSON.parse(text(cleared))).toHaveProperty('writeScopes', [])
+    expect(JSON.parse(text(cleared))).toHaveProperty('writes', [])
+    expect(editedTask).not.toHaveProperty('writeScopes')
+    expect(editedTask).not.toHaveProperty('writeScopeWarnings')
   })
 
   it('adapts optional task filters, mutations, pagination, and default waiting', async () => {
@@ -989,10 +991,10 @@ describe('dsh-tool-team', () => {
   it('reads and edits saved owner names without traversing descendant Sessions', async () => {
     const { ctx, lead } = await setup([])
     const created = await ctx.agentTeams.createTask(lead, { subject: 'Review', description: 'Saved ownership' })
-    const { ready: _ready, writeScopeWarnings: _warnings, ...saved } = created
+    const { ready: _ready, ...saved } = created
     lead.session.append('team/task', {
       version: 2, teamId: brandString<TeamId>(lead.id),
-      task: { ...saved, revision: 2, ownerId: brandString<SessionId>('cold-worker'), ownerName: 'reviewer/checker' },
+      task: { ...saved, writeScopes: [], revision: 2, ownerId: brandString<SessionId>('cold-worker'), ownerName: 'reviewer/checker' },
     })
     const lookup = vi.spyOn(ctx.subagents, 'listDescendants').mockRejectedValue(new Error('catalog unavailable'))
     expect(JSON.parse(text(await execute(ctx, lead, 'team_task_get', { task_id: created.id })))).toMatchObject({ owner: 'reviewer/checker' })
@@ -1008,10 +1010,10 @@ describe('dsh-tool-team', () => {
   it('names a historical task owner by its Session id', async () => {
     const { ctx, lead } = await setup([])
     const task = await ctx.agentTeams.createTask(lead, { subject: 'Review', description: 'Read old ownership' })
-    const { ready: _ready, writeScopeWarnings: _warnings, ...saved } = task
+    const { ready: _ready, ...saved } = task
     lead.session.append('team/task', {
       version: 2, teamId: brandString<TeamId>(lead.id),
-      task: { ...saved, revision: 2, ownerId: brandString<SessionId>('missing-worker') },
+      task: { ...saved, writeScopes: [], revision: 2, ownerId: brandString<SessionId>('missing-worker') },
     })
     expect(JSON.parse(text(await execute(ctx, lead, 'team_task_get', { task_id: task.id }))))
       .toMatchObject({ owner: 'missing-worker' })
@@ -1020,10 +1022,10 @@ describe('dsh-tool-team', () => {
   it('edits a task whose historical owner is outside the readable catalogs', async () => {
     const { ctx, lead } = await setup([])
     const created = await ctx.agentTeams.createTask(lead, { subject: 'Review', description: 'Read old ownership' })
-    const { ready: _ready, writeScopeWarnings: _warnings, ...saved } = created
+    const { ready: _ready, ...saved } = created
     lead.session.append('team/task', {
       version: 2, teamId: brandString<TeamId>(lead.id),
-      task: { ...saved, revision: 2, ownerId: brandString<SessionId>('unobserved-worker') },
+      task: { ...saved, writeScopes: [], revision: 2, ownerId: brandString<SessionId>('unobserved-worker') },
     })
     lead.session.append('subagent/catalog', {
       version: 0, childId: brandString<SessionId>('unreadable-branch'), childCreatedAt: 1,

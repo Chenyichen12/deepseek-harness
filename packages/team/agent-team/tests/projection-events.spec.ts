@@ -674,11 +674,12 @@ describe('Agent Teams projection events', () => {
         tasks: [
           {
             id: 'task-1', revision: 2, subject: 'subject', description: 'description', status: 'in_progress',
-            blockedBy: [], writeScopes: ['src'], ownerId: CHILD, ready: false, writeScopeWarnings: [],
+            blockedBy: [], reads: [], writes: [{ kind: 'path', type: 'directory', path: 'src' }], ownerId: CHILD, ready: false,
           },
           {
             id: 'task-2', revision: 1, subject: 'subject', description: 'description', status: 'pending',
-            blockedBy: ['task-1'], writeScopes: ['src/web'], ready: false, writeScopeWarnings: ['write scopes overlap with task-1'],
+            blockedBy: ['task-1'], writes: [{ kind: 'path', type: 'directory', path: 'src/web' }], ready: false,
+            conflicts: [{ taskId: 'task-1', access: 'write', resource: 'path:src/web' }],
           },
         ],
       })

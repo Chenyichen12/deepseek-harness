@@ -26,6 +26,7 @@ const SNAPSHOT_DIR = fileURLToPath(new URL('./snapshots/agent-team-panel', impor
 const PANEL_EXPECTED = join(SNAPSHOT_DIR, 'task.expected.md')
 const RESIZE_EXPECTED = join(SNAPSHOT_DIR, 'resize.expected.md')
 const MODE = webSnapshotMode()
+const directory = (path: string) => ({ kind: 'path', type: 'directory', path }) as const
 const SUBAGENTS_SECTION = '[data-session-panel-section="subagents"]'
 const SHARED_TASKS_SECTION = '[data-session-panel-section="shared-tasks"]'
 const RESEARCHER_DESCRIPTION = 'Researcher: investigate the construction and verify every bound before reporting the result. '.repeat(8).trim()
@@ -475,7 +476,7 @@ describe('web e2e: agent teamwork panel', () => {
     expect(await page.locator('[data-session-panel-activities="subagents"]').count()).toBe(1)
     expect(await page.getByRole('button', { name: 'Task board', exact: true }).count()).toBe(0)
     const task = await scaffold.ctx.agentTeams.createTask(agent, {
-      subject: 'Agent task', description: 'Created by the root agent', writeScopes: ['src/web'],
+      subject: 'Agent task', description: 'Created by the root agent', writes: [directory('src/web')],
     })
     const tasks = page.locator(SHARED_TASKS_SECTION)
     const row = tasks.locator(`[data-activity-item="${task.id}"]`)
@@ -714,7 +715,7 @@ describe('web e2e: agent teamwork panel', () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-team-compact-details'))
     const agent = scaffold.ctx.agents.list()[0]!
     const completed = await scaffold.ctx.agentTeams.createTask(agent, {
-      subject: 'Completed preparation', description: 'Preparation is complete.', writeScopes: [],
+      subject: 'Completed preparation', description: 'Preparation is complete.', writes: [],
     })
     const claimed = await scaffold.ctx.agentTeams.updateTask(agent, {
       taskId: completed.id, expectedRevision: completed.revision, action: 'claim',
@@ -723,12 +724,12 @@ describe('web e2e: agent teamwork panel', () => {
       taskId: completed.id, expectedRevision: claimed.revision, action: 'complete',
     })
     const blocker = await scaffold.ctx.agentTeams.createTask(agent, {
-      subject: 'Dependency task', description: 'Finish this prerequisite first.', writeScopes: [],
+      subject: 'Dependency task', description: 'Finish this prerequisite first.', writes: [],
     })
     const subject = 'Responsive task with a long title that remains fully readable when expanded at the minimum supported viewport'
     const description = 'Check every dependency and write scope before you start work.\n'.repeat(16).trim()
     const task = await scaffold.ctx.agentTeams.createTask(agent, {
-      subject, description, blockedBy: [blocker.id], writeScopes: ['src/web/components'],
+      subject, description, blockedBy: [blocker.id], writes: [directory('src/web/components')],
     })
     const viewport = page.viewportSize()!
     const panel = page.locator('[data-session-panel]')
@@ -857,7 +858,7 @@ describe('web e2e: agent teamwork panel', () => {
     // Bring shared tasks to 11 (1 in progress, 9 pending, 1 completed) + 1 subagent = 12 total items (> 10 threshold):
     // subagents has only 1 settled item (not eligible for 1-row fold), so shared-tasks folds to 4 active rows (7 hidden -> 5 visible).
     for (let index = before.length; index < 11; index++) {
-      await scaffold.ctx.agentTeams.createTask(agent, { subject: `Fold task ${String(index)}`, description: 'Fills the list.', writeScopes: [] })
+      await scaffold.ctx.agentTeams.createTask(agent, { subject: `Fold task ${String(index)}`, description: 'Fills the list.', writes: [] })
     }
     const section = await showSharedTasksSection(page)
     const tasks = section.locator('[data-activity-row]')
@@ -1081,10 +1082,12 @@ it('updates the Lead goal, write hotspots and resource history from the live boa
     const agent = scaffold.ctx.agents.list()[0]!
     const board = scaffold.ctx.agentTeams
     await board.setEnabled(agent, true)
-    const first = await board.createTask(agent, { subject: 'Module A', description: 'First', phase: 'Prepare modules', writeScopes: ['src'] })
+    const first = await board.createTask(agent, {
+      subject: 'Module A', description: 'First', phase: 'Prepare modules', writes: [directory('src')],
+    })
     const owner = await board.updateTask(agent, { action: 'claim', taskId: first.id, expectedRevision: 1 })
     for (const name of ['b', 'c', 'd', 'e']) {
-      await board.createTask(agent, { subject: 'Module ' + name, description: name, writeScopes: ['src/' + name] })
+      await board.createTask(agent, { subject: 'Module ' + name, description: name, writes: [directory('src/' + name)] })
     }
     await board.schedule(agent, 'start', undefined, 'Deliver five modules', ['Prepare modules: verify scope'])
     await board.schedule(agent, 'pause')
@@ -1095,7 +1098,7 @@ it('updates the Lead goal, write hotspots and resource history from the live boa
     await view.getByText('Deliver five modules', { exact: true }).waitFor()
     await view.getByRole('button', { name: 'Prepare modules: verify scope' }).waitFor()
     await view.getByText('Write hotspots 1', { exact: true }).waitFor()
-    await board.updateTask(agent, { action: 'edit', taskId: first.id, expectedRevision: owner.revision, writeScopes: ['src/a'] })
+    await board.updateTask(agent, { action: 'edit', taskId: first.id, expectedRevision: owner.revision, writes: [directory('src/a')] })
     await view.getByText('Write hotspots 1', { exact: true }).waitFor({ state: 'detached' })
     await view.getByText(/Schedule and resource history/u).click()
     await view.getByText(/path:src\/a/u).waitFor()

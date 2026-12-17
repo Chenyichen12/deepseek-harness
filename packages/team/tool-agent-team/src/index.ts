@@ -153,7 +153,7 @@ const TASK_VIEW_SCHEMA = {
     resourceBlockedBy: { type: 'array', items: { type: 'string' } },
     output: { type: 'string' }, phase: { type: 'string' },
     creatorName: { type: 'string' }, parentTaskId: { type: 'string' },
-    reads: READS, writes: DECLARATIONS,
+    reads: { ...READS, required: true }, writes: { ...DECLARATIONS, required: true },
     ...ACCESS_STATUS,
     requestedAccess: { type: 'object', additionalProperties: false, properties: {
       reads: { ...READS, required: true }, writes: { ...DECLARATIONS, required: true },
@@ -162,9 +162,7 @@ const TASK_VIEW_SCHEMA = {
       resource: { ...RESOURCE, required: true }, version: COUNT, deleted: { type: 'boolean' },
     } } },
     conflicts: CONFLICTS,
-    writeScopes: { type: 'array', required: true, items: { type: 'string' } },
     ready: { type: 'boolean', required: true },
-    writeScopeWarnings: { type: 'array', required: true, items: { type: 'string' } },
   },
 } as const
 

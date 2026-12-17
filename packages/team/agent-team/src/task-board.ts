@@ -31,14 +31,14 @@ import type {
 } from './types.ts'
 import { projectTaskView, explicitPrerequisitesMet } from './task-view.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { access, holds } from './resources.ts'
+import { access, holds, targets } from './resources.ts'
 import { requiredText } from './validation.ts'
 import { declarationsForWorkspace, workspaceResource } from './workspace.ts'
 
-function replaceAccess(current: TeamTaskSnapshot, request: TeamGraphChange & { writeScopes?: readonly string[] }) {
+function replaceAccess(current: TeamTaskSnapshot, request: TeamGraphChange) {
   const grant = declarationsForWorkspace({
     reads: request.reads ?? current.reads ?? [],
-    writes: request.writes ?? (request.writeScopes ? access(request).writes : access(current).writes),
+    writes: request.writes ?? targets(current).writes,
   })
   return { ...grant, writeScopes: grant.writes.map(r => r.path) }
 }
@@ -290,7 +290,7 @@ export class TeamTaskBoard {
           authorizeOwner()
           if (request.output === undefined && request.phase === undefined &&
             request.subject === undefined && request.description === undefined &&
-            request.writeScopes === undefined && request.reads === undefined && request.writes === undefined) {
+            request.reads === undefined && request.writes === undefined) {
             throw new TeamError('task edit requires changed text, phase, output or resources', 'TEAM_INVALID_ARGUMENT')
           }
           next = {
@@ -373,7 +373,7 @@ export class TeamTaskBoard {
         revision: current.revision + 1,
       }
       const editsAccess = request.action === 'edit' &&
-        (request.reads !== undefined || request.writes !== undefined || request.writeScopes !== undefined)
+        (request.reads !== undefined || request.writes !== undefined)
       // Pausing dispatch does not stop a worker or its in-flight writes.
       if (lead && !owner && !handoff && current.status === 'in_progress' && current.ownerId &&
         (editsAccess || task.status !== current.status || task.ownerId !== current.ownerId) &&

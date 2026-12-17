@@ -19,10 +19,12 @@
       - paragraph: "Owner: Unowned"
       - strong: Created by
       - text: lead
-      - strong: Dependencies
+      - strong: Explicit dependencies
       - text: task-6
+      - strong: Resource dependencies
+      - text: task-4
       - strong: Resource conflicts
-      - text: path:src/web/components · lead (task-4)
+      - text: src/web/components · lead (task-4)
       - strong: Writes
       - text: src/web/components
     - listitem:

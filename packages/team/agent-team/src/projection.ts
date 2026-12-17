@@ -300,6 +300,8 @@ const teamTaskViewSchema = z.object({
   subject: z.string(),
   description: z.string(),
   ...taskDetails,
+  reads: readsSchema,
+  writes: z.array(resourceSchema),
   products: z.array(writeSchema).optional(),
   requestedAccess: z.object({ reads: readsSchema, writes: z.array(resourceSchema) }).strict().optional(),
   suspended: z.literal(true).optional(),
@@ -309,7 +311,6 @@ const teamTaskViewSchema = z.object({
   }).strict()).optional(),
   status: z.enum(['pending', 'dispatching', 'failed', 'in_progress', 'completed', 'deleted']),
   blockedBy: z.array(teamTaskIdSchema),
-  writeScopes: z.array(z.string()),
   ownerId: sessionIdSchema.optional(),
   ownerName: z.string().min(1).optional(),
   ready: z.boolean(),
@@ -317,7 +318,6 @@ const teamTaskViewSchema = z.object({
   conflicts: z.array(z.object({
     resource: resourceIdSchema, taskId: teamTaskIdSchema, owner: z.string(), access: z.enum(['read', 'write']),
   }).strict()).optional(),
-  writeScopeWarnings: z.array(z.string()),
 }).strict() as z.ZodType<TeamTaskView>
 
 const teamProjectionSchema = z.object({

@@ -1,7 +1,7 @@
 /** Pure task-view derivation shared by the task board and the client projection. */
 
 import { DependencyIndex } from './graph/dependencies.ts'
-import { access, targets } from './resources.ts'
+import { access } from './resources.ts'
 import type { TeamState } from './projection.ts'
 import type { TeamTaskSnapshot, TeamTaskView } from './types.ts'
 
@@ -16,8 +16,7 @@ export function explicitPrerequisitesMet(state: TeamState, task: TeamTaskSnapsho
 }
 
 /**
- * Derive one task view with saved owner identity, readiness, and advisory write overlaps.
- * Only pending and in-progress tasks warn about other in-progress tasks.
+ * Present current resource declarations, including directory writes from older snapshots.
  * @param state - Team state supplying sibling tasks for readiness and overlap checks.
  * @param task - durable task snapshot to view.
  * @param graph - matching graph to share across a list.
@@ -29,39 +28,21 @@ export function projectTaskView(state: TeamState, task: TeamTaskSnapshot,
   const products = graph.products.producedBy(task.id)
   const versionIssues = graph.versionIssues(task.id)
   const resourceBlockedBy = graph.resourceBlockedBy(task.id)
-  const blocked = request ? graph.conflicts(task, { ...task, ...request }) : graph.holders.conflicts(task)
-  const warnings = new Set<string>()
-  if (task.status === 'pending' || task.status === 'in_progress') {
-    for (const write of targets(task).writes) {
-      for (const other of graph.holders.overlapping(write, 'write')) {
-        if (other.id !== task.id && other.status === 'in_progress') warnings.add(`write scopes overlap with ${other.id}`)
-      }
-    }
-  }
+  const blocked = resourceBlockedBy.length
+    ? request ? graph.conflicts(task, { ...task, ...request }) : graph.holders.conflicts(task)
+    : []
+  const { writeScopes: _prefixes, ...fields } = task
   return {
+    ...fields,
+    ...access(task),
+    blockedBy: [...task.blockedBy],
     ...(products.length && { products }),
     ...(versionIssues.length && { versionIssues }),
     ...(request?.suspended && { suspended: request.suspended }),
     ...(request && { requestedAccess: access(request) }),
-    ...(task.output !== undefined && { output: task.output }),
-    ...(task.phase !== undefined && { phase: task.phase }),
-    ...(task.createdBy && { createdBy: task.createdBy }),
-    ...(task.creatorName && { creatorName: task.creatorName }),
-    ...(task.parentTaskId && { parentTaskId: task.parentTaskId }),
-    ...(task.reads || task.writes || task.writeScopes.length ? access(task) : {}),
     ...(resourceBlockedBy.length && { resourceBlockedBy }),
-    ...(resourceBlockedBy.length && blocked.length && { conflicts: blocked }),
-    id: task.id,
-    revision: task.revision,
-    subject: task.subject,
-    description: task.description,
-    status: task.status,
-    blockedBy: [...task.blockedBy],
-    writeScopes: [...task.writeScopes],
-    ...task.ownerId === undefined ? {} : { ownerId: task.ownerId },
-    ...task.ownerName === undefined ? {} : { ownerName: task.ownerName },
+    ...(blocked.length && { conflicts: blocked }),
     ready: task.status === 'pending' && !graph.blockerCount(task.id),
-    writeScopeWarnings: [...warnings],
   }
 }
 

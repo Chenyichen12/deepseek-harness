@@ -8504,7 +8504,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'CreateTeamTaskRequest',
-    declaration: 'export interface CreateTeamTaskRequest {\n    readonly phase?: string;\n    readonly parentTaskId?: TeamTaskId;\n    readonly subject: string;\n    readonly description: string;\n    readonly blockedBy?: readonly TeamTaskId[];\n    readonly reads?: readonly TeamResourceRead[];\n    readonly writes?: readonly TeamResource[];\n    readonly writeScopes?: readonly string[];\n}',
+    declaration: 'export interface CreateTeamTaskRequest {\n    readonly phase?: string;\n    readonly parentTaskId?: TeamTaskId;\n    readonly subject: string;\n    readonly description: string;\n    readonly blockedBy?: readonly TeamTaskId[];\n    readonly reads?: readonly TeamResourceRead[];\n    readonly writes?: readonly TeamResource[];\n}',
   },
   {
     name: 'CreateWorktreePhase',
@@ -13483,12 +13483,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type TeamTaskId = Branded<\'TeamTaskId\'>;',
   },
   {
+    name: 'TeamTaskSnapshot',
+    declaration: 'export interface TeamTaskSnapshot extends TaskDetails {\n    readonly id: TeamTaskId;\n    readonly revision: number;\n    readonly subject: string;\n    readonly description: string;\n    readonly status: TeamTaskStatus;\n    readonly ownerId?: SessionId;\n    readonly ownerName?: string;\n    readonly blockedBy: TeamTaskId[];\n    readonly writeScopes: string[];\n}',
+  },
+  {
     name: 'TeamTaskStatus',
     declaration: 'export type TeamTaskStatus = \'pending\' | \'dispatching\' | \'failed\' | \'in_progress\' | \'completed\' | \'deleted\';',
   },
   {
     name: 'TeamTaskView',
-    declaration: 'export interface TeamTaskView extends TaskDetails {\n    readonly products?: TeamResourceWrite[];\n    readonly suspended?: true;\n    readonly requestedAccess?: {\n        reads: TeamResourceRead[];\n        writes: TeamResource[];\n    };\n    readonly versionIssues?: TeamVersionIssue[];\n    readonly conflicts?: TeamConflict[];\n    readonly resourceBlockedBy?: TeamTaskId[];\n    readonly id: TeamTaskId;\n    readonly revision: number;\n    readonly subject: string;\n    readonly description: string;\n    readonly status: TeamTaskStatus;\n    readonly blockedBy: TeamTaskId[];\n    readonly writeScopes: string[];\n    readonly ownerId?: SessionId;\n    readonly ownerName?: string;\n    readonly ready: boolean;\n    readonly writeScopeWarnings: string[];\n}',
+    declaration: 'export interface TeamTaskView extends Omit<TeamTaskSnapshot, \'writeScopes\'> {\n    readonly reads: TeamResourceRead[];\n    readonly writes: TeamResource[];\n    readonly products?: TeamResourceWrite[];\n    readonly suspended?: true;\n    readonly requestedAccess?: {\n        reads: TeamResourceRead[];\n        writes: TeamResource[];\n    };\n    readonly versionIssues?: TeamVersionIssue[];\n    readonly conflicts?: TeamConflict[];\n    readonly resourceBlockedBy?: TeamTaskId[];\n    readonly ready: boolean;\n}',
   },
   {
     name: 'TeamVersionIssue',
@@ -14072,7 +14076,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'UpdateTeamTaskRequest',
-    declaration: 'export interface UpdateTeamTaskRequest {\n    readonly waitForResources?: boolean;\n    readonly output?: string;\n    readonly phase?: string;\n    readonly taskId: TeamTaskId;\n    readonly expectedRevision: number;\n    readonly action: TeamTaskAction;\n    readonly subject?: string;\n    readonly description?: string;\n    readonly blockedBy?: readonly TeamTaskId[];\n    readonly reads?: readonly TeamResourceRead[];\n    readonly writes?: readonly TeamResource[];\n    readonly writeScopes?: readonly string[];\n    readonly owner?: SessionId;\n}',
+    declaration: 'export interface UpdateTeamTaskRequest {\n    readonly waitForResources?: boolean;\n    readonly output?: string;\n    readonly phase?: string;\n    readonly taskId: TeamTaskId;\n    readonly expectedRevision: number;\n    readonly action: TeamTaskAction;\n    readonly subject?: string;\n    readonly description?: string;\n    readonly blockedBy?: readonly TeamTaskId[];\n    readonly reads?: readonly TeamResourceRead[];\n    readonly writes?: readonly TeamResource[];\n    readonly owner?: SessionId;\n}',
   },
   {
     name: 'UpstreamSkillSelection',

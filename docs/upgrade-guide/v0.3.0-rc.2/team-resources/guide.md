@@ -13,7 +13,7 @@ Agent Teams derives task order from file and directory access. A pending produce
 
 ## Migration
 
-1. Replace each `team_task_create` argument `write_scopes` with `writes` entries such as `{"kind":"path","type":"directory","path":"src"}`. Supply `reads` and `writes` even when empty. Use the same fields for `team_task_update` edits.
+1. Replace each `team_task_create` argument `write_scopes` with `writes` entries such as `{"kind":"path","type":"directory","path":"src"}`. Supply `reads` and `writes` even when empty. Use the same fields for `team_task_update` edits. Host callers also pass `writes` on creation and update. In `TeamTaskView` and tool results, replace `writeScopes` with `writes` and `writeScopeWarnings` with `resourceBlockedBy` and `conflicts`.
 2. For reads that must precede pending writes, set `"version":"current"` on the read. Default reads wait for planned output. See the [read version record](../../../persistence-changes/2026-12-16-team-read-version.md).
 3. Request new paths with `team_task_update` before a tool or program uses them. A Worker edit waits for access by default. Use the returned revision. For immediate negotiation on `TEAM_RESOURCE_CONFLICT`, set `wait_for_resources: false`. Handle `dispatching`, `failed` and the `suspended` flag on active tasks.
 4. Check `team_graph` for the expected order and `team_resource_list` for grants. To drop an output, edit the writes or yield with revised declarations. The Lead can start automatic dispatch with `team_schedule_start`.

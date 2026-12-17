@@ -1,7 +1,7 @@
 /** Choose a compatible set of assignments from one revision of the Team graph. */
 
 import { DependencyIndex } from './dependencies.ts'
-import { holds, ResourceIndex } from '../resources.ts'
+import { holds, ResourceIndex, targets } from '../resources.ts'
 import type { TeamTaskId, TeamTaskSnapshot } from '../types.ts'
 
 interface DispatchPlan {
@@ -31,7 +31,7 @@ function select(
     if (selected.length < slots && !grants.hasConflict(task)) {
       grants.add(task)
       selected.push(task)
-    } else if ((task.writes?.length ?? task.writeScopes.length) > 0) {
+    } else if (targets(task).writes.length) {
       deferredWriters.push(task.id)
     }
   }

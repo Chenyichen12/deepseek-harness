@@ -236,7 +236,7 @@ subagent 服务通过 `subagents.rootOf()` 解析当前在线调用者的根。�
 
 ### 共享任务板
 
-任务是完整的版本化快照。修改必须携带 `expectedRevision`；过期更新报告 `TEAM_TASK_STALE_REVISION`。数字形式的 `task-<n>` id 保持在安全整数范围内。删除的任务保留为重放墓碑，但不占用 `maxTasks`，也不出现在 `listTasks()` 中。旧任务的 `writeScopes` 按目录写入范围处理。
+任务是完整的版本化快照。修改必须携带 `expectedRevision`；过期更新报告 `TEAM_TASK_STALE_REVISION`。数字形式的 `task-<n>` id 保持在安全整数范围内。删除的任务保留为重放墓碑，但不占用 `maxTasks`，也不出现在 `listTasks()` 中。读取历史任务时将 `writeScopes` 转为目录写入。任务视图统一返回 `reads` 和 `writes`，`resourceBlockedBy` 标明前置任务，`conflicts` 指明冲突资源和占用方。
 
 ### 持久性模型
 

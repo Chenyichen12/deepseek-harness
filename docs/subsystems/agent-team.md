@@ -67,6 +67,7 @@ interface TeamTaskSnapshot extends TaskDetails {
   /** Immutable agent path captured at assignment; absent on unnamed historical owners. */
   readonly ownerName?: string
   readonly blockedBy: TeamTaskId[]
+  /** Directory prefixes for older records. Current writers mirror the paths in writes. */
   readonly writeScopes: string[]
 }
 ```
@@ -95,7 +96,9 @@ The root Session publishes non-deleted task views through `SessionProjectionMap.
 
 ```ts type-equiv
 /** Runtime-enriched task view returned to tools and hosts. */
-interface TeamTaskView extends TaskDetails {
+interface TeamTaskView extends Omit<TeamTaskSnapshot, 'writeScopes'> {
+  readonly reads: TeamResourceRead[]
+  readonly writes: TeamResource[]
   /** Latest observed product per resource, even after the task drops its grant. */
   readonly products?: TeamResourceWrite[]
   readonly suspended?: true
@@ -104,18 +107,7 @@ interface TeamTaskView extends TaskDetails {
   readonly conflicts?: TeamConflict[]
   /** Unfinished resource prerequisites, derived from the live declarations. */
   readonly resourceBlockedBy?: TeamTaskId[]
-  readonly id: TeamTaskId
-  readonly revision: number
-  readonly subject: string
-  readonly description: string
-  readonly status: TeamTaskStatus
-  readonly blockedBy: TeamTaskId[]
-  readonly writeScopes: string[]
-  readonly ownerId?: SessionId
-  /** Immutable agent path captured at assignment; absent on unnamed historical owners. */
-  readonly ownerName?: string
   readonly ready: boolean
-  readonly writeScopeWarnings: string[]
 }
 ```
 

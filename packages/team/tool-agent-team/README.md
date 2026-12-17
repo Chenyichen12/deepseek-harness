@@ -80,7 +80,7 @@ Compare `gainedReady`, `lostReady` and `cyclicTasks` with `team_graph_plan`. By 
 
 ### What success and failure look like
 
-Task tools return compact JSON task views or pages. Stale revisions, unauthorized actions, and unready tasks return errors.
+Task tools return a task view or a page of views. Each view includes `reads` and `writes`. `resourceBlockedBy` identifies outstanding resource prerequisites and `conflicts` lists contested paths and holders. Stale revisions, unauthorized actions and unready tasks return errors.
 
 -----
 
