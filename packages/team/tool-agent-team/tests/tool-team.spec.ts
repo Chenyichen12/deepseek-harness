@@ -257,6 +257,26 @@ describe('dsh-tool-team', () => {
     }
   })
 
+  it('uses board dispatch guidance only while Team mode is active', async () => {
+    const { ctx, lead } = await setup([])
+    for (const [name, order, text] of [
+      ['tool:subagent', 'TOOL_SUBAGENT', 'End your turn to wait for direct delegations.'],
+      ['tool:custom_workflow', 'TOOL_WORKFLOW', 'Use a script to fan out work.'],
+      ['local:notes', 'TOOL_WORKFLOW', 'Project conventions.'],
+    ] as const) ctx.systemPrompt.section({ name, order: ctx.systemPrompt.getSectionOrder(order), text })
+    const enabled = renderPrompt(await assembly(ctx, lead))
+    expect(enabled).toContain(`up to ${ctx.subagents.maxActiveSubagents} subagents concurrently`)
+    expect(enabled).toContain('Use the custom_workflow tool for explicitly requested scripted workflows')
+    expect(enabled).toContain('Project conventions.')
+    expect(enabled).not.toContain('End your turn')
+    expect(enabled).not.toContain('Use a script to fan out work.')
+    await ctx.agentTeams.setEnabled(lead, false)
+    const disabled = renderPrompt(await assembly(ctx, lead))
+    expect(disabled).toContain('End your turn to wait for direct delegations.')
+    expect(disabled).toContain('Use a script to fan out work.')
+    expect(disabled).not.toContain('team_task_create')
+  })
+
   it('adds task tools and policy alongside shared subagent identity', async () => {
     const { ctx, lead } = await setup(['hang', 'hang'])
     const leadAssembly = await assembly(ctx, lead)
@@ -275,7 +295,13 @@ describe('dsh-tool-team', () => {
     }
     const leadPrompt = renderPrompt(leadAssembly)
     expect(leadPrompt).toContain('Agent Teams is available in this session')
+    expect(leadPrompt).toContain('Default to parallel execution')
+    expect(leadPrompt).toContain('applicable user constraints')
+    expect(leadPrompt).toContain('one call per distinct task in the same response')
+    expect(leadPrompt).toContain('Do not wait for approval, free slots')
     expect(leadPrompt).toContain('team_schedule_start')
+    expect(leadPrompt).toContain('delete obsolete pending tasks')
+    expect(leadPrompt).toContain('team_schedule_resume and the revised plan')
     expect(leadPrompt).toContain('Do not poll workers or the board')
     expect(leadPrompt).toContain('Publish independent discoveries early')
     expect(leadPrompt).toContain('even at the delegation depth limit')
@@ -1157,7 +1183,7 @@ describe('dsh-tool-team', () => {
       else expect(section?.state).toBe('active')
       const prompt = system?.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n') ?? ''
       expect(prompt.includes('Agent Teams is available')).toBe(enabled)
-      expect(prompt.includes('Declare reads and writes')).toBe(enabled)
+      expect(prompt.includes('Declare narrow workspace-relative files or directories in reads and writes')).toBe(enabled)
       if (index === 2) {
         if (ending === 'unloaded') expect(prompt).toBe('The shared task board is no longer available. Its instructions no longer apply.')
         else {

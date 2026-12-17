@@ -748,7 +748,7 @@
     },
     {
       "name": "team_graph_plan",
-      "description": "Compare readiness and cycles. Workers in retryableEdits would lose their last blocker. Those in reblockedEdits would regain one. Previews grant no access. Retry each edit after release.",
+      "description": "Preview a graph rewrite. Compare readiness and cycles. Only the Lead can apply a batch of pending changes. Workers in retryableEdits lose their last blocker, those in reblockedEdits regain one. Previews grant no access. Retry edits after release.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -901,7 +901,7 @@
     },
     {
       "name": "team_task_create",
-      "description": "Create one unowned pending task on the shared Team task board.",
+      "description": "Publish a pending task immediately. Call once per independent deliverable, even when all worker slots are busy.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -911,7 +911,7 @@
           },
           "description": {
             "type": "string",
-            "description": "Complete task details and acceptance criteria."
+            "description": "Deliverable, acceptance criteria and applicable user constraints."
           },
           "phase": {
             "type": "string",
@@ -1062,7 +1062,7 @@
     },
     {
       "name": "team_task_update",
-      "description": "Compare-and-set a shared task action using the latest revision from team_task_get or team_task_list.",
+      "description": "Update a task using its latest revision. To delete obsolete work, redirect explicit dependents first. Resource edges follow reads and writes.",
       "parameters": {
         "type": "object",
         "properties": {

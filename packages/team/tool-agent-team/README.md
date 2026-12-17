@@ -60,6 +60,10 @@ Pass `reads` and `writes` on creation. Each item looks like `{"kind":"path","typ
 
 Use `team_task_update` with `edit` to replace a list, omit it to preserve it or pass `[]` to clear it. Wait for success before accessing new resources. If work must wait for a pending producer, stop safely and use `yield` with the revised lists and handoff in `output`. This releases the assignment for redispatch.
 
+Publish one task per independent output as soon as its scope is known. Include user constraints in each description. Multiple tasks can declare the same path, even when every worker slot is occupied. In Team mode, delegation and workflow guidance directs ordinary parallel work to the board. Turning Team mode off restores the original guidance.
+
+For a major plan change, pause new dispatches if necessary. Redirect explicit dependencies with `set_dependencies`, delete obsolete pending tasks and publish replacements. Update each affected `phase` to match the revised plan. Preview and apply pending resource changes together with `team_graph_plan`, then resume with the new `plan`. Running workers retain their grants until they release them or yield.
+
 After starting dispatch or handling an event or message, the Lead calls `team_schedule_wait` alone if dispatch remains active and no action is pending. The [Team service](../agent-team/README.md) delivers one event with the strategy for its `event.kind`. The call suspends when no event is ready. The Lead uses `strategy.action` and `strategy.tools` to handle the event before waiting again. User input or a direct message returns `inputPending: true` and leaves queued events untouched. Only finish after receiving `schedule_review` and verifying the outputs. Pass the returned `revision` to `team_schedule_finish`.
 
 For a `resource_hold_review` event, `team_graph` shows who holds the resource and how many tasks they could unblock (`unlocks`). A task’s optional `hold` highlights its highest-priority resource. `heldMs` measures occupancy. `waiting` counts distinct current waiters, `oldestWaitMs` gives the longest continuous wait and `waiterMs` sums their waits. `reviewed` indicates that the scheduler has queued a review.
@@ -133,13 +137,17 @@ Every Team member's system prompt carries one `team:policy` section; the Lead an
 ##### Team policy
 
 ```markdown
-Agent Teams is available in this session.
+Agent Teams is available in this session. Default to parallel execution. Honor the user's scope, limits and requests for extra caution.
 
-Anyone may create tasks. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers share access. The graph orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
+Anyone can publish work immediately with team_task_create. Split by independently useful outputs, including implementation, tests, docs and verification. Issue one call per distinct task in the same response. Include acceptance criteria and applicable user constraints. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
 
-The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. Check the current graph before changing it and preview alternatives with team_graph_plan. Never revoke a worker's active access. Let unrelated workers continue. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
+Declare narrow workspace-relative files or directories in reads and writes, including script outputs. Use [] for none. Shared paths are fine. Readers share access and the scheduler orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
 
-Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. After last use, edit to release finished scopes. Publish stable outputs before releasing writes so others can safely consume them. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.
+As Lead, publish the first parallel tasks now and start dispatch once with team_schedule_start, a goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. At each decision, publish newly independent work.
+
+For a major plan change, pause dispatch with team_schedule_pause if affected tasks could start. Keep running owners in control of their access. Use team_task_update to redirect explicit dependencies and delete obsolete pending tasks. Publish replacements. Preview pending read/write changes together with team_graph_plan, then apply with current revisions and resume with team_schedule_resume and the revised plan. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
+
+Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. Drop reads after last use. Publish stable outputs before releasing writes. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
 ```
 
 #### Token effect

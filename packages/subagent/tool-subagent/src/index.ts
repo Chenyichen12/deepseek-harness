@@ -389,7 +389,9 @@ export function apply(ctx: Context, config: Config): void {
       const depth = delegationDepthOf(context.agent)
       if (depth < maxDepth) return ''
       return `Delegation depth for \`${toolName}\`: current ${depth}, maximum ${maxDepth}, remaining levels 0.`
-        + ` Do not call \`${toolName}\` at this depth; carry out the work directly.`
+        + (ctx.tools.get('team_task_create', context.scope)
+          ? ` Do not call \`${toolName}\` at this depth. You can still publish independent work with team_task_create.`
+          : ` Do not call \`${toolName}\` at this depth; carry out the work directly.`)
     },
   })
 }

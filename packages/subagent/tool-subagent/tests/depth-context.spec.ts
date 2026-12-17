@@ -15,6 +15,26 @@ async function depthContext(ctx: Context, agent?: Agent): Promise<string[]> {
 }
 
 describe('delegation depth context', () => {
+  it('keeps board publication available at the direct delegation limit for that agent only', async () => {
+    const ctx = await setup({ provider: 'mock', maxDepth: 0 })
+    const agent = modelSelectionSetupAgent(ctx)
+    const { agent: peer } = await ctx.agents.create({ sessionId: brandString<SessionId>('depth-plain-peer') })
+    const { guidance, ...tool } = ctx.tools.get('subagent')!
+    expect(guidance).toBeDefined()
+    const publish = agent.ctx.tools.register({ ...tool, name: 'team_task_create' })
+    try {
+      const assembly = await ctx.systemPrompt.assemble(assembleContextFor(agent))
+      const refreshed = ctx.systemPrompt.refreshContext(assembly, assembleContextFor(agent))
+      expect(refreshed.contexts.find(part => part.name.endsWith(':depth'))?.text).toBe(
+        'Delegation depth for `subagent`: current 0, maximum 0, remaining levels 0. Do not call `subagent` at this depth. You can still publish independent work with team_task_create.',
+      )
+      expect((await depthContext(ctx, peer))[0]).toContain('carry out the work directly')
+    } finally {
+      publish()
+    }
+    expect((await depthContext(ctx, agent))[0]).toContain('carry out the work directly')
+  })
+
   it.each([
     { depth: 0, maxDepth: 0, remaining: 0 },
     { depth: 0, maxDepth: 1, remaining: 1 },

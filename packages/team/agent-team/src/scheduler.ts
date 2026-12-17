@@ -330,12 +330,13 @@ export class TeamScheduler {
   private async launch(task: TeamTaskSnapshot, ownerId: SessionId, reuse: boolean) {
     const root = this.root
     const prompt = [{ type: 'text' as const, text: 'Execute assigned Team task ' + task.id + ': ' + task.subject +
-      '. Read team_task_get first. Publish independent work early with team_task_create (parent_task_id: ' + task.id + '). ' +
-      'Use narrow reads and writes. Prioritize outputs that other workers need when practical. ' +
+      '. Read team_task_get first. Publish independent work immediately with team_task_create (parent_task_id: ' + task.id + '), ' +
+      'even when all slots are busy. Pass on user constraints and keep working on your own part. ' +
+      'Use narrow reads and writes. Prioritize outputs that other workers need. ' +
       'Once an output is stable and needs no more edits, release it with team_task_update edit. Drop reads after last use. ' +
       'Continue the remaining work without waiting for the Lead. ' +
       'A new input may require yielding for its producer. ' +
-      'Record the result on completion with the latest revision. Message the Lead only for decisions. ' + task.description }]
+      'Record the result on the board with team_task_update complete and the latest revision. Message the Lead only for decisions. ' + task.description }]
     const signal = this.lifetime.signal
     let name: string
     try {

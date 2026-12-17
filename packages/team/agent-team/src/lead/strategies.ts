@@ -18,8 +18,8 @@ const inspect = ['team_graph', 'team_graph_plan', 'send_message']
 export const leadStrategies: TeamLeadStrategies = {
   milestone_completed: {
     decide: () => ({
-      action: 'Verify the milestone outputs, adjust the plan if needed and publish independent follow-up tasks together.',
-      tools: ['team_task_list', 'team_task_create', 'team_schedule_resume'],
+      action: 'Verify milestone outputs and publish independent follow-ups together. If the plan changed, redirect or replace obsolete pending work and verify the new graph.',
+      tools: ['team_task_list', 'team_task_create', 'team_task_update', 'team_graph_plan', 'team_schedule_pause', 'team_schedule_resume'],
     }),
   },
   resource_cycle: {
@@ -57,7 +57,7 @@ export const leadStrategies: TeamLeadStrategies = {
   schedule_blocked: {
     decide: () => ({
       action: 'Inspect the blocking reason and correct missing owners, dependencies or failed tasks before waiting again.',
-      tools: ['team_schedule_status', ...inspect, 'team_task_update'],
+      tools: ['team_schedule_status', ...inspect, 'team_task_update', 'team_task_create'],
     }),
   },
   schedule_review: {

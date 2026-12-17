@@ -25,13 +25,17 @@ export const Config: z<Config> = z.object({})
 const REMOVED_CONFIG_KEYS = ['interrupt', 'freshProvider', 'forkProvider'] as const
 
 /** Model-facing collaboration guidance shared by Lead and teammates. */
-const TEAM_POLICY = `Agent Teams is available in this session.
+const TEAM_POLICY = `Agent Teams is available in this session. Default to parallel execution. Honor the user's scope, limits and requests for extra caution.
 
-Anyone may create tasks. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers share access. The graph orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
+Anyone can publish work immediately with team_task_create. Split by independently useful outputs, including implementation, tests, docs and verification. Issue one call per distinct task in the same response. Include acceptance criteria and applicable user constraints. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
 
-The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. Check the current graph before changing it and preview alternatives with team_graph_plan. Never revoke a worker's active access. Let unrelated workers continue. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
+Declare narrow workspace-relative files or directories in reads and writes, including script outputs. Use [] for none. Shared paths are fine. Readers share access and the scheduler orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
 
-Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. After last use, edit to release finished scopes. Publish stable outputs before releasing writes so others can safely consume them. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.`
+As Lead, publish the first parallel tasks now and start dispatch once with team_schedule_start, a goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. At each decision, publish newly independent work.
+
+For a major plan change, pause dispatch with team_schedule_pause if affected tasks could start. Keep running owners in control of their access. Use team_task_update to redirect explicit dependencies and delete obsolete pending tasks. Publish replacements. Preview pending read/write changes together with team_graph_plan, then apply with current revisions and resume with team_schedule_resume and the revised plan. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
+
+Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. Drop reads after last use. Publish stable outputs before releasing writes. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.`
 
 const RESOURCE = {
   type: 'object', additionalProperties: false,
@@ -225,6 +229,24 @@ export function apply(ctx: Context, config: Config = {}): void {
     order: ctx.systemPrompt.getSectionOrder('TEAM_POLICY'),
     text: ({ agent }) => enabled(agent) ? TEAM_POLICY : '',
   })
+  // Direct delegations notify their caller. Scheduled workers publish results to the board.
+  const delegationOrder = ctx.systemPrompt.getSectionOrder('TOOL_SUBAGENT')
+  const workflowOrder = ctx.systemPrompt.getSectionOrder('TOOL_WORKFLOW')
+  ctx.on('system-prompt/assemble', (assembly, _context, next) => {
+    if (assembly.sections.some(section => section.name === 'team:policy' && section.text === TEAM_POLICY && !section.retire)) {
+      for (const section of assembly.sections) {
+        if (section.complete || section.retire || !section.text) continue
+        if (section.name === 'tool:subagent' && section.order === delegationOrder) {
+          section.text = `The scheduler can run up to ${ctx.subagents.maxActiveSubagents} subagents concurrently across this tree. ` +
+            'Use team_task_create for Team work. The limit applies to active workers, not published tasks. ' +
+            'Declare files changed by shell commands, formatters and generators. Review the final diff and run relevant tests.'
+        } else if (section.order === workflowOrder && section.name.startsWith('tool:')) {
+          section.text = `Use the ${section.name.slice(5)} tool for explicitly requested scripted workflows. Use Team tasks for ordinary parallel work.`
+        }
+      }
+    }
+    return next()
+  })
   ctx.effect(() => tools.register(defineTool({
     name: 'team_graph', host: 'independent',
     description: 'Inspect tasks and edges from prerequisite to dependent. Shared cycle labels flag deadlocks. Each hold highlights one resource. waiterMs sums current wait durations. reviewed means the scheduler queued a review.',
@@ -262,7 +284,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   })), 'tool-agent-team.team_graph')
   ctx.effect(() => tools.register(defineTool({
     name: 'team_graph_plan', host: 'independent',
-    description: 'Compare readiness and cycles. Workers in retryableEdits would lose their last blocker. Those in reblockedEdits would regain one. Previews grant no access. Retry each edit after release.',
+    description: 'Preview a graph rewrite. Compare readiness and cycles. Only the Lead can apply a batch of pending changes. Workers in retryableEdits lose their last blocker, those in reblockedEdits regain one. Previews grant no access. Retry edits after release.',
     parameters: {
       changes: { type: 'array', required: true, description: 'Replace supplied fields. Omit unchanged fields.', items: {
         type: 'object', additionalProperties: false, properties: {
@@ -291,10 +313,10 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.effect(() => tools.register(defineTool({
     name: 'team_task_create',
     host: 'independent',
-    description: 'Create one unowned pending task on the shared Team task board.',
+    description: 'Publish a pending task immediately. Call once per independent deliverable, even when all worker slots are busy.',
     parameters: {
       subject: { type: 'string', required: true, description: 'Concise task title.' },
-      description: { type: 'string', required: true, description: 'Complete task details and acceptance criteria.' },
+      description: { type: 'string', required: true, description: 'Deliverable, acceptance criteria and applicable user constraints.' },
       phase: { type: 'string', description: 'Optional plan milestone. Does not block dispatch.' },
       blocked_by: { type: 'array', items: { type: 'string' }, description: 'Task ids that must complete first.' },
       reads: { ...READS, required: true },
@@ -378,7 +400,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.effect(() => tools.register(defineTool({
     name: 'team_task_update',
     host: 'independent',
-    description: 'Compare-and-set a shared task action using the latest revision from team_task_get or team_task_list.',
+    description: 'Update a task using its latest revision. To delete obsolete work, redirect explicit dependents first. Resource edges follow reads and writes.',
     parameters: {
       task_id: { type: 'string', required: true, description: 'Shared task id.' },
       expected_revision: { type: 'integer', required: true, description: 'Current task revision used as the CAS precondition.' },

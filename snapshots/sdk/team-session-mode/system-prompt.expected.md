@@ -16,14 +16,26 @@ Use the workflow tool ONLY when the user explicitly asks for a workflow or for l
 
 <!-- system/message change 1 -->
 
-Agent Teams is available in this session.
+Agent Teams is available in this session. Default to parallel execution. Honor the user's scope, limits and requests for extra caution.
 
-Anyone may create tasks. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers share access. The graph orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
+Anyone can publish work immediately with team_task_create. Split by independently useful outputs, including implementation, tests, docs and verification. Issue one call per distinct task in the same response. Include acceptance criteria and applicable user constraints. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
 
-The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. Check the current graph before changing it and preview alternatives with team_graph_plan. Never revoke a worker's active access. Let unrelated workers continue. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
+Declare narrow workspace-relative files or directories in reads and writes, including script outputs. Use [] for none. Shared paths are fine. Readers share access and the scheduler orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
 
-Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. After last use, edit to release finished scopes. Publish stable outputs before releasing writes so others can safely consume them. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.
+As Lead, publish the first parallel tasks now and start dispatch once with team_schedule_start, a goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. At each decision, publish newly independent work.
+
+For a major plan change, pause dispatch with team_schedule_pause if affected tasks could start. Keep running owners in control of their access. Use team_task_update to redirect explicit dependencies and delete obsolete pending tasks. Publish replacements. Preview pending read/write changes together with team_graph_plan, then apply with current revisions and resume with team_schedule_resume and the revised plan. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
+
+Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. Drop reads after last use. Publish stable outputs before releasing writes. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
+
+The following replaces the earlier instructions from tool:workflow.
+
+Use the workflow tool for explicitly requested scripted workflows. Use Team tasks for ordinary parallel work.
 
 <!-- system/message change 2 -->
 
 The earlier instructions from team:policy no longer apply.
+
+The following replaces the earlier instructions from tool:workflow.
+
+Use the workflow tool ONLY when the user explicitly asks for a workflow or for large multi-agent orchestration: you write a JavaScript script (the tool description documents the exact format) that fans work out across many subagents with phases and structured results. For one or two delegations, prefer plain subagent calls.

@@ -2790,7 +2790,7 @@ Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-age
 
 ### `team_graph_plan`
 
-Compare readiness and cycles. Workers in retryableEdits would lose their last blocker. Those in reblockedEdits would regain one. Previews grant no access. Retry each edit after release.
+Preview a graph rewrite. Compare readiness and cycles. Only the Lead can apply a batch of pending changes. Workers in retryableEdits lose their last blocker, those in reblockedEdits regain one. Previews grant no access. Retry edits after release.
 
 ```json
 {
@@ -3066,7 +3066,7 @@ Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-age
 
 ### `team_task_create`
 
-Create one unowned pending task on the shared Team task board.
+Publish a pending task immediately. Call once per independent deliverable, even when all worker slots are busy.
 
 ```json
 {
@@ -3078,7 +3078,7 @@ Create one unowned pending task on the shared Team task board.
     },
     "description": {
       "type": "string",
-      "description": "Complete task details and acceptance criteria."
+      "description": "Deliverable, acceptance criteria and applicable user constraints."
     },
     "phase": {
       "type": "string",
@@ -3242,7 +3242,7 @@ Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-age
 
 ### `team_task_update`
 
-Compare-and-set a shared task action using the latest revision from team_task_get or team_task_list.
+Update a task using its latest revision. To delete obsolete work, redirect explicit dependents first. Resource edges follow reads and writes.
 
 ```json
 {

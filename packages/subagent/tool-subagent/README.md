@@ -191,7 +191,7 @@ Prefix-stable while the visible tool names and configured concurrency limit are 
 
 #### What the model sees
 
-When the calling agent reaches or exceeds a visible tool's effective numeric depth cap, an optional runtime-context snapshot tells it to do the work directly. The cap is resolved again at each request, including after settings changes or session resume. Hidden tools and `provider-managed` limits contribute no depth text. For a child at depth one with a cap of one:
+When the calling agent reaches or exceeds a visible tool's effective numeric depth cap, the optional runtime context tells it to stop delegating through that tool. If the agent can call `team_task_create`, the notice directs it to publish independent tasks on the Team board. Otherwise it directs the agent to do the work itself. The cap is resolved again at each request, including after settings changes or session resume. Hidden tools and `provider-managed` limits contribute no depth text. For a child at depth one with a cap of one:
 
 ##### Depth-limit notice
 

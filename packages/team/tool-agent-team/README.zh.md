@@ -56,6 +56,10 @@ kind: "package-reference"
 
 任务 `owner` 参数接受 `list_agents` 显示的名称：`lead`、完整名称（例如 `reviewer/checker`）或 Session id。任务结果以 `owner` 报告该名称；所有者没有名称时报告其 Session id；`unowned: true` 筛选没有所有者的任务，`unowned: false` 筛选已分配任务。`owner` 和 `unowned` 筛选不可同时使用。Team 服务以 `ownerId` Session id 授权所有者，并在分配时将完整名称保存到 `ownerName`。根可将任务重新分配给自身或任意可达的可继续执行后代；历史名册记录不授予权限。其他 agent 自行认领就绪任务。更新会检查归属和修订。
 
+确定范围后，每项可独立交付的工作立即发一个任务，在描述中注明适用的用户约束。多个任务可以声明同一路径，所有执行槽都已占满时也能发布。Team 模式下，委派和工作流提示会引导智能体通过看板发布普通并行任务。关闭 Team 模式后恢复原提示。
+
+计划大幅变化时，可先暂停新派工。用 `set_dependencies` 调整显式依赖，删除过时的待执行任务，发布替代任务，并更新相关任务的 `phase` 以匹配新计划。用 `team_graph_plan` 批量预演和应用待执行任务的资源变更，再传入新 `plan` 恢复调度。运行中的 Worker 继续持有资源，直到主动释放或让出任务。
+
 创建任务时传入 `reads` 和 `writes`，每项形如 `{"kind":"path","type":"file","path":"src/index.ts"}`。目录使用 `directory`。多个任务可并行读取同一资源。默认读取计划生成的结果。如需在待执行的写入之前读取现有内容，给这一项读取声明加上 `"version":"current"`。依赖图自动推导这些前置任务并通过 `resourceBlockedBy` 返回。使用 `blocked_by` 补充其他执行顺序，使用 `parent_task_id` 记录子任务来源。
 
 使用 `team_task_update` 的 `edit` 操作替换列表，省略列表保留原值，传入 `[]` 清空。等修改成功后再访问新资源。如果必须等待尚未执行的生产任务，安全停工后使用 `yield`，提供修改后的列表和 `output` 交接说明，释放当前占用并重新排队。
@@ -133,13 +137,17 @@ kind: "package-reference"
 ##### Team 策略
 
 ```markdown
-Agent Teams is available in this session.
+Agent Teams is available in this session. Default to parallel execution. Honor the user's scope, limits and requests for extra caution.
 
-Anyone may create tasks. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers share access. The graph orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
+Anyone can publish work immediately with team_task_create. Split by independently useful outputs, including implementation, tests, docs and verification. Issue one call per distinct task in the same response. Include acceptance criteria and applicable user constraints. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
 
-The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. Check the current graph before changing it and preview alternatives with team_graph_plan. Never revoke a worker's active access. Let unrelated workers continue. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
+Declare narrow workspace-relative files or directories in reads and writes, including script outputs. Use [] for none. Shared paths are fine. Readers share access and the scheduler orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
 
-Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. After last use, edit to release finished scopes. Publish stable outputs before releasing writes so others can safely consume them. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.
+As Lead, publish the first parallel tasks now and start dispatch once with team_schedule_start, a goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. At each decision, publish newly independent work.
+
+For a major plan change, pause dispatch with team_schedule_pause if affected tasks could start. Keep running owners in control of their access. Use team_task_update to redirect explicit dependencies and delete obsolete pending tasks. Publish replacements. Preview pending read/write changes together with team_graph_plan, then apply with current revisions and resume with team_schedule_resume and the revised plan. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
+
+Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. Drop reads after last use. Publish stable outputs before releasing writes. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
 ```
 
 #### Token 影响

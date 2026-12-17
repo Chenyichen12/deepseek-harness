@@ -2796,7 +2796,7 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
 
 ### `team_graph_plan`
 
-比较就绪情况和依赖环。`retryableEdits` 列出变更后可以重试资源申请的任务。`reblockedEdits` 列出申请会再次受阻的任务。预演不会授予访问权，资源释放后仍需由各 Worker 重试。
+预演图的调整，比较就绪情况和依赖环。仅 Lead 可批量应用待执行任务的变更。`retryableEdits` 列出变更后可以重试资源申请的任务。`reblockedEdits` 列出申请会再次受阻的任务。预演不会授予访问权，资源释放后仍需由各 Worker 重试。
 
 ```json
 {
@@ -3072,7 +3072,7 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
 
 ### `team_task_create`
 
-在共享 Team 任务板上创建一个无 owner 的 pending task。
+立即发布待执行任务。每个独立交付项调用一次，即使所有 Worker 槽位都已占满也能发布。
 
 ```json
 {
@@ -3084,7 +3084,7 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
     },
     "description": {
       "type": "string",
-      "description": "Complete task details and acceptance criteria."
+      "description": "Deliverable, acceptance criteria and applicable user constraints."
     },
     "phase": {
       "type": "string",
@@ -3248,7 +3248,7 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
 
 ### `team_task_update`
 
-使用 team_task_get 或 team_task_list 返回的最新 revision，对共享任务操作执行 compare-and-set。
+使用最新 revision 更新任务。删除过时任务前先调整显式依赖它的任务。资源依赖边随读写声明变化。
 
 ```json
 {
