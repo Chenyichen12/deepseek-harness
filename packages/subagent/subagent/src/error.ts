@@ -49,6 +49,8 @@ export type SubagentErrorCode =
   | 'UNAUTHORIZED'
   /** The tree's activation capacity is exhausted. */
   | 'ACTIVATION_LIMIT_REACHED'
+  /** A local child already gave up its slot and must finish resuming before suspending again. */
+  | 'ACTIVATION_SUSPENDED'
   /** The target activation is closing. */
   | 'ACTIVATION_CLOSING'
   /** Releasing an activation's resources failed. */

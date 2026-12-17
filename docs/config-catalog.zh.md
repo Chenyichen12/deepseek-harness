@@ -4996,7 +4996,7 @@ export type JournalMode = 'wal' | 'delete' | 'truncate' | 'persist'
 ```ts config-catalog
 /** Host configuration for continuable subagent capacity. */
 export interface Config {
-  /** Maximum live children sharing uninterrupted continuable parent links; defaults to 50. */
+  /** Maximum occupied execution slots per subagent tree. Defaults to 50. */
   maxActiveSubagents: Volatile<number>
   /** Default delegation depth for tools without an explicit limit; defaults to 1. */
   maxDepth: Volatile<number>

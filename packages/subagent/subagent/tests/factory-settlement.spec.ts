@@ -35,7 +35,7 @@ it.each([false, true])('settles an activation after factory unload with queue-cl
     await flushing.promise
     const state = managerState(ctx)
     const activation = state.resident.get(started.childId)!
-    const released = vi.spyOn(activation, 'releaseSlot')
+    const released = vi.spyOn(activation.slot!, 'release')
     const ended = vi.fn()
     ctx.on('subagent/end', ended)
     const child = ctx.agents.get(started.childId)!

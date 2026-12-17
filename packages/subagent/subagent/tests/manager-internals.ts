@@ -46,7 +46,7 @@ export function bindSubagentActivation(
     root,
     ancestors,
     path: undefined,
-    releaseSlot() {},
+    slot: undefined,
     handle: { agent: child, async dispose() {} },
     output: new AssistantOutputFold(),
     work: undefined,

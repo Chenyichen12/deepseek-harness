@@ -1,11 +1,12 @@
 /** Internal patch executor; tool registration and persisted result metadata are owned by its caller. */
 import type { Context } from '@deepseek-ai/cordis'
+import { checkFsAccess } from '@deepseek-ai/dsh-fs'
 import { PatchParseError } from '@deepseek-ai/dsh-fs-patch'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { CallFiles } from '../exec-host.ts'
 import type { FsSandboxController } from '../sandbox.ts'
 import { commitPatch } from './execute.ts'
-import { planPatch } from './plan.ts'
+import { mutationTargets, planPatch } from './plan.ts'
 import { preflightPatch } from './preflight.ts'
 import type { PatchExecutionReport, PatchExecutionRequest } from './types.ts'
 
@@ -29,6 +30,7 @@ export async function executePatch(
     if (!(error instanceof PatchParseError)) throw error
     return { phase: 'syntax', failure: { code: 'PATCH_SYNTAX', message: error.message } }
   }
+  await checkFsAccess(ctx, exec, 'write', [...new Set(plan.operations.flatMap(mutationTargets))])
   const [first, ...rest] = [
     ...plan.refusals,
     ...await preflightPatch(ctx, files, sandbox, exec, request.policy, plan.operations),

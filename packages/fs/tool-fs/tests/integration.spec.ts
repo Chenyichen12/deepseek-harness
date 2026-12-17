@@ -21,7 +21,7 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { PtcInspectableValue, PtcRuntime, type PtcRunRequest, type PtcRunResult, type PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
-import type { FsVersion } from '@deepseek-ai/dsh-fs'
+import type { FsAccessRequest, FsVersion } from '@deepseek-ai/dsh-fs'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { TOOL_ABORTED_BEFORE_DISPATCH } from '@deepseek-ai/dsh-tools'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
@@ -77,6 +77,49 @@ describe('guarded deployment (with dsh-fs-observation-policy)', () => {
     await ctx.plugin(LocalFileSystem, { cwd: dir })
     await ctx.plugin(FsPolicy)
     fiber = await ctx.plugin(ToolFs)
+  })
+
+  describe('fs/before-access', () => {
+    it('reads the version available after admission and pairs each observation with its own execution', async () => {
+      const path = join(dir, 'a.txt')
+      await writeFile(path, 'old')
+      const requests: FsAccessRequest[] = []
+      const observed: (object | undefined)[] = []
+      ctx.on('fs/before-access', async (request) => {
+        requests.push(request)
+        if (request.targets[0]?.mode === 'read') await writeFile(path, 'published')
+      })
+      ctx.on('fs/observed', (_target, _observation, actor) => { observed.push(actor) })
+      expect(text(await call('read', { file_path: './a.txt' }))).toContain('published')
+      expect((await call('edit', { file_path: 'a.txt', old_string: 'published', new_string: 'edited' })).isError).toBe(false)
+      expect((await call('write', { file_path: 'a.txt', content: 'final' })).isError).toBe(false)
+      const canonical = ctx.fs.processPath(await ctx.fs.resolve(path))
+      expect(requests.map(request => request.targets)).toMatchObject(
+        ['read', 'write', 'write'].map(mode => [{ path: canonical, mode, type: 'file' }]),
+      )
+      expect(observed).toHaveLength(3)
+      requests.forEach((request, i) => { expect(request.actor).toBe(observed[i]) })
+      expect(await readFile(path, 'utf8')).toBe('final')
+    })
+
+    it('cancels a waiting write before invoking the provider', async () => {
+      const controller = new AbortController()
+      const waiting = Promise.withResolvers<undefined>()
+      const write = vi.spyOn(ctx.fs, 'writeText')
+      ctx.on('fs/before-access', ({ signal }) => new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => { resolve() }, { once: true })
+        waiting.resolve(undefined)
+      }))
+      const pending = executeToolFixture(ctx, {
+        signal: controller.signal, callId: brandString<ToolCallId>('waiting-write'),
+        name: 'write', arguments: { file_path: 'waiting.txt', content: 'cancelled' }, agent: { session } as never,
+      })
+      await Promise.race([waiting.promise, pending])
+      controller.abort()
+      expect(await pending).toMatchObject({ isError: true, error: { info: { name: 'AbortError', code: 'ABORTED' } } })
+      expect(write).not.toHaveBeenCalled()
+      await expect(readFile(join(dir, 'waiting.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    })
   })
 
   describe('write → disk', () => {

@@ -40,7 +40,7 @@ import type { SiblingNameReservation } from './names.ts'
 import type { SubagentCatalogEntry, SubagentIdentityProjection } from './projection-types.ts'
 import type { SubagentRunId } from './types.ts'
 import type {
-  SubagentInterruptAuthority, SubagentCapacity, SubagentProvider,
+  SubagentInterruptAuthority, SubagentCapacity, SubagentProvider, SubagentSuspension,
   SubagentActivationSpec, SubagentActivation, SubagentMemberNames, SubagentStartRequest, SubagentRun,
   SubagentSendMessageOptions, SubagentResult, SubagentRunInfo, ResolvedSubagentStartRequest,
 } from './types.ts'
@@ -49,7 +49,7 @@ import type { StructuredAttachment } from './structured.ts'
 import type { SubagentDelivery } from './control-types.ts'
 import { ActivationPool, ChildLock, activationAgent, captureLocalResult, foldLocalResult, observeLocalFailure, requireLocalActivation } from './activation.ts'
 import { AssistantOutputFold } from './assistant-output.ts'
-import type { Activation, ActivationResource, LocalActivation } from './activation.ts'
+import type { Activation, ActivationResource, ActivationSlot, LocalActivation } from './activation.ts'
 
 /** Inputs shared by model steering and human prompt delivery. */
 type ChildDeliveryOptions = {
@@ -889,11 +889,11 @@ export class SubagentManager {
     this.assertAdmitting(inputs.root)
     inputs.signal.throwIfAborted()
     // Maintenance runs no work, so it does not compete for execution capacity.
-    const releaseSlot = inputs.kind === 'local' && inputs.maintenance === true
-      ? () => {}
-      : this.rootPool(inputs.root).reserve(this.maxActiveSubagents())
-    return this.materializeTracked(inputs, releaseSlot).catch((error: unknown) => {
-      releaseSlot()
+    const slot = inputs.kind === 'local' && inputs.maintenance === true
+      ? undefined
+      : this.rootPool(inputs.root).reserve()
+    return this.materializeTracked(inputs, slot).catch((error: unknown) => {
+      slot?.release()
       throw error
     })
   }
@@ -929,6 +929,7 @@ export class SubagentManager {
     if (activation.closing !== undefined) return activation.closing
     const completion = Promise.withResolvers<void>()
     activation.closing = completion.promise
+    activation.slot?.close()
     void release().then(completion.resolve, completion.reject)
     return completion.promise
   }
@@ -975,11 +976,39 @@ export class SubagentManager {
     }
   }
 
+  /** Give up only the exact caller's executing slot without changing residency.
+   * @param agent - live caller running a local child turn.
+   * @returns a one-use suspension for this activation.
+   */
+  suspendActivation(agent: Agent): SubagentSuspension {
+    return this.runningSlot(agent).suspend()
+  }
+
+  /** Rejoin execution after a cancelled slot wait.
+   * @param agent - live caller running a local child turn.
+   * @param signal - cancellation of this attempt.
+   * @returns admission before the next operation can run.
+   */
+  async enterActivation(agent: Agent, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    await this.runningSlot(agent).enter(signal)
+  }
+
+  private runningSlot(agent: Agent): ActivationSlot {
+    this.assertAdmitting(agent)
+    const activation = this.resident.get(agent.id)
+    if (activation?.kind !== 'local' || activation.handle.agent !== agent || !activation.accepted ||
+      !activation.slot || agent.status !== 'running') {
+      throw new SubagentError('Only a running local subagent can manage its own slot', 'UNAUTHORIZED')
+    }
+    return activation.slot
+  }
+
   /** Share one capacity pool across every instance in a subagent tree. */
   private rootPool(parent: Agent): ActivationPool {
     let pool = this.rootPools.get(parent)
     if (pool === undefined) {
-      pool = new ActivationPool()
+      pool = new ActivationPool(this.maxActiveSubagents)
       this.rootPools.set(parent, pool)
     }
     return pool
@@ -988,7 +1017,7 @@ export class SubagentManager {
   /** Perform one tracked materialization through publication or rollback. */
   private async materializeTracked(
     inputs: MaterializeInputs,
-    releaseSlot: () => void,
+    slot: ActivationSlot | undefined,
   ): Promise<Activation> {
     const { provider, root } = inputs
     inputs.signal.throwIfAborted()
@@ -1077,7 +1106,7 @@ export class SubagentManager {
     }
     const childId = resource.kind === 'local' ? resource.handle.agent.id : resource.run.id
     const activation: Activation = {
-      releaseSlot,
+      slot,
       childId,
       runId: brandString<SubagentRunId>(randomUUID()),
       provider,
@@ -1099,6 +1128,13 @@ export class SubagentManager {
       const wakeSettlement = (): void => { this.wake(activation) }
       if (activation.kind === 'local') {
         observeLocalFailure(activation, wakeSettlement)
+        // A tool can be cancelled independently of its turn or followed by fresh input.
+        if (slot) activation.handle.agent.ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+          if (agent !== activation.handle.agent) return next()
+          const admission = slot.enter(signal)
+          if (admission) await admission
+          return next()
+        })
         activation.handle.agent.ctx.on('agent/inbox/inserted', wakeSettlement)
         activation.handle.agent.ctx.on('agent/inbox/claimed', () => {
           // Claimed input means the closing text may report work the child's
@@ -1155,7 +1191,7 @@ export class SubagentManager {
         await (activation.kind === 'local' ? activation.handle.dispose() : activation.run.dispose())
       } finally {
         this.resident.delete(activation.childId)
-        activation.releaseSlot()
+        activation.slot?.release()
         activation.result.reject(error)
       }
     })
@@ -1302,7 +1338,7 @@ export class SubagentManager {
       result = { ...result, stopReason: 'error' }
     }
     this.resident.delete(childId)
-    activation.releaseSlot()
+    activation.slot?.release()
     const terminal: SubagentResult = failure === undefined ? result : { output: [], stopReason: 'error' }
     this.notifySettlement(activation, result)
     // The sole end publication follows resource release and parent notification,

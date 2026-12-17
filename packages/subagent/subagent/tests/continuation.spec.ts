@@ -271,6 +271,171 @@ function observeCancel(agent: Agent, callback: () => void): void {
 }
 
 describe('continuable activation capacity', () => {
+  it('resumes local children in request order before new admissions to a single slot', async () => {
+    const { ctx, parent } = await setupWith(new MockAdapter(['hang', 'hang', 'hang']), {
+      persistence: false, maxActiveSubagents: 1,
+    })
+    const start = () => ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+    try {
+      expect(() => ctx.subagents.suspendActivation(parent)).toThrow(expect.objectContaining({ code: 'UNAUTHORIZED' }))
+      const first = await start()
+      const child = ctx.agents.get(first.childId)!
+      expect(() => ctx.subagents.suspendActivation(new Proxy(child, {}))).toThrow(expect.objectContaining({ code: 'UNAUTHORIZED' }))
+      const one = ctx.subagents.suspendActivation(child)
+      expect(ctx.subagents.capacityOf(parent)).toEqual({ running: 0, limit: 1 })
+      expect(() => ctx.subagents.suspendActivation(child)).toThrow(expect.objectContaining({ code: 'ACTIVATION_SUSPENDED' }))
+      const second = await start()
+      const two = ctx.subagents.suspendActivation(ctx.agents.get(second.childId)!)
+      const third = await start()
+      const order: string[] = []
+      const waitingTwo = two.resume(testSignal)
+      expect(two.resume(testSignal)).toBe(waitingTwo)
+      const resumedTwo = waitingTwo.then(() => order.push('second'))
+      const resumedOne = one.resume(testSignal).then(() => order.push('first'))
+      await third.dispose()
+      await resumedTwo
+      expect(order).toEqual(['second'])
+      await expect(start()).rejects.toMatchObject({ code: 'ACTIVATION_LIMIT_REACHED' })
+      await second.dispose()
+      await resumedOne
+      expect(order).toEqual(['second', 'first'])
+      expect(ctx.subagents.capacityOf(parent)).toEqual({ running: 1, limit: 1 })
+      await Promise.all([first.dispose(), first.dispose()])
+      expect(ctx.subagents.capacityOf(parent).running).toBe(0)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('removes cancelled and disposed waiters while the current holder keeps its slot', async () => {
+    const { ctx, parent } = await setupWith(new MockAdapter(['hang', 'hang', 'hang']), {
+      persistence: false, maxActiveSubagents: 1,
+    })
+    const start = () => ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+    try {
+      const first = await start()
+      const one = ctx.subagents.suspendActivation(ctx.agents.get(first.childId)!)
+      const second = await start()
+      const two = ctx.subagents.suspendActivation(ctx.agents.get(second.childId)!)
+      const third = await start()
+      const abort = new AbortController()
+      const pending = one.resume(abort.signal)
+      const closing = expect(two.resume(testSignal)).rejects.toMatchObject({ code: 'ACTIVATION_CLOSING' })
+      abort.abort()
+      await expect(pending).rejects.toBe(abort.signal.reason)
+      await second.dispose()
+      await closing
+      expect(ctx.subagents.capacityOf(parent).running).toBe(1)
+      await third.dispose()
+      expect(ctx.subagents.capacityOf(parent).running).toBe(0)
+      await first.dispose()
+      expect(ctx.subagents.capacityOf(parent).running).toBe(0)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('admits a queued tool only after the previous tool cancels its own suspension and a slot opens', async () => {
+    const { ctx, parent } = await setupWith(new MockAdapter(['hang', 'hang']), {
+      persistence: false, maxActiveSubagents: 1,
+    })
+    const start = () => ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+    try {
+      const first = await start()
+      const child = ctx.agents.get(first.childId)!
+      const enter = (signal = testSignal) => ctx.subagents.enterActivation(child, signal)
+      await enter()
+      const handle = ctx.subagents.suspendActivation(child)
+      await expect(enter()).rejects.toMatchObject({ code: 'ACTIVATION_SUSPENDED' })
+      const second = await start()
+      const tool = new AbortController()
+      const waiting = handle.resume(tool.signal)
+      await expect(enter()).rejects.toMatchObject({ code: 'ACTIVATION_SUSPENDED' })
+      tool.abort()
+      await expect(waiting).rejects.toBe(tool.signal.reason)
+      const nextTool = new AbortController()
+      const retry = enter(nextTool.signal)
+      nextTool.abort()
+      await expect(retry).rejects.toBe(nextTool.signal.reason)
+      const admitted = enter()
+      await expect(enter()).rejects.toMatchObject({ code: 'ACTIVATION_SUSPENDED' })
+      await second.dispose()
+      await admitted
+      await expect(start()).rejects.toMatchObject({ code: 'ACTIVATION_LIMIT_REACHED' })
+      await first.dispose()
+      expect(ctx.subagents.capacityOf(parent).running).toBe(0)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('admits queued children before new ones when a live limit rises and respects a later decrease', async () => {
+    const { ctx, parent } = await setupWith(new MockAdapter(['hang', 'hang']), {
+      persistence: false, maxActiveSubagents: 1,
+    })
+    const start = () => ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+    try {
+      const first = await start()
+      const one = ctx.subagents.suspendActivation(ctx.agents.get(first.childId)!)
+      const second = await start()
+      const waiting = one.resume(testSignal)
+      await subagentConfigs.get(ctx)!.update({ maxActiveSubagents: 2 })
+      await expect(start()).rejects.toMatchObject({ code: 'ACTIVATION_LIMIT_REACHED' })
+      await waiting
+      await subagentConfigs.get(ctx)!.update({ maxActiveSubagents: 1 })
+      const two = ctx.subagents.suspendActivation(ctx.agents.get(second.childId)!)
+      const pending = two.resume(testSignal)
+      expect(ctx.subagents.capacityOf(parent)).toEqual({ running: 1, limit: 1 })
+      await first.dispose()
+      await pending
+      expect(ctx.subagents.capacityOf(parent).running).toBe(1)
+      await second.dispose()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('reacquires a slot before another model request when only the tool wait was cancelled', async () => {
+    const adapter = new MockAdapter([toolCallResponse('call', 'wait_here', {}), 'hang', textResponse('done')])
+    const { ctx, parent } = await setupWith(adapter, { persistence: false, maxActiveSubagents: 1 })
+    const suspended = Promise.withResolvers<undefined>()
+    const cancelTool = Promise.withResolvers<undefined>()
+    const nextStep = Promise.withResolvers<undefined>()
+    ctx.on('agent/pre-step', async ({ step }, next) => {
+      if (step === 2) nextStep.resolve(undefined)
+      return next()
+    })
+    ctx.tools.register(defineTool({
+      name: 'wait_here', description: 'Wait for another child.', parameters: {},
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: {} },
+        render: () => [],
+      },
+      async execute(_args, exec) {
+        const handle = ctx.subagents.suspendActivation(exec.agent!)
+        suspended.resolve(undefined)
+        await cancelTool.promise
+        await handle.resume(AbortSignal.abort())
+        return {}
+      },
+    }))
+    try {
+      const first = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+      await suspended.promise
+      const second = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(2) })
+      cancelTool.resolve(undefined)
+      await nextStep.promise
+      expect(adapter.requests).toHaveLength(2)
+      await second.dispose()
+      expect(await first.result).toMatchObject({ stopReason: 'completed', output: message('done') })
+      expect(ctx.subagents.capacityOf(parent).running).toBe(0)
+    } finally {
+      cancelTool.resolve(undefined)
+      await ctx.fiber.dispose()
+    }
+  })
+
   it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])('rejects invalid configured capacity %s', async (maxActiveSubagents) => {
     const ctx = new Context()
     try {

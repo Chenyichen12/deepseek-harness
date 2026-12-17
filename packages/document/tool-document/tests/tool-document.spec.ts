@@ -557,6 +557,20 @@ describe('Office service failures', () => {
     expect((await office(ctx, { operation: 'render', input: 'deck.pptx' })).isError).toBe(true)
   })
 
+  it('requires a read grant before checking a document or returning a cached rendering', async () => {
+    const { ctx, kit } = await setup()
+    const probe = vi.spyOn(ctx.fs, 'readByteRange')
+    const deny = vi.fn(() => Promise.reject(new Error('Document is being written')))
+    ctx.on('fs/before-access', deny)
+    const result = await office(ctx, { operation: 'render', input: 'deck.pptx' })
+    expect(result.isError).toBe(true)
+    expect(deny).toHaveBeenCalledWith(expect.objectContaining({
+      targets: [expect.objectContaining({ type: 'file', mode: 'read', path: join(dir, 'deck.pptx') })],
+    }))
+    expect(probe).not.toHaveBeenCalled()
+    expect(kit.renderImages).not.toHaveBeenCalled()
+  })
+
   it('refuses a source that changed or grew after authorization', async () => {
     const { ctx, kit } = await setup()
     kit.renderImages.mockImplementationOnce(async (request) => {

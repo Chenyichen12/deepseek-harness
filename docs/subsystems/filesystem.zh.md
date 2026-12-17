@@ -302,7 +302,7 @@ interface FsEditOutcome {
 
 ## fs 策略事件（提供方约定词汇）
 
-`dsh-fs` 为变更消费方与观察策略定义四个事件。消费方在操作前分发意图，并记录已完成的效果，无需依赖策略插件。它们只携带 `dsh-fs` 词汇加一个不透明的 `object` actor，不含面向模型的概念，也不含 agent/会话所有者结构。
+`dsh-fs` 定义五个访问和变更事件。本地文件工具在读取内容或准备修改前等待 `fs/before-access`，一次提交所有目标。监听方可以延后执行或拒绝访问。授权完成后，工具继续按各自的修改策略执行。事件使用文件系统类型和不透明的 `object` actor。
 
 `fs/write-intent`、`fs/edit-intent` 与 `fs/delete-intent` 是**单槽决策 waterfall**：工具分发时附带一个默认 thunk（返回 `undefined`，即裸提供方），监听方完全决策而不调用 `next()`。该 slot 按注册顺序先到先得——由策略插件占据是部署约定，而非强制不变式。`fs/observed` 是一个即发即弃的记录事件，携带 `FsObservation`：存在于某个版本，或确认缺失。该事件通过普通 `ctx.emit` 分发；其监听方必须是同步的、仅产生副作用，因为工具不会捕获该 emit 抛出的异常——抛出异常的监听方可能取代读取操作原本待返回的错误，或使工具在变更已经成功后返回 `isError` 结果。下方生成的 [cordis surface](#cordis-surface) 展示确切签名。
 
@@ -655,6 +655,24 @@ Source: [`packages/fs/fs/src/index.ts`](../../packages/fs/fs/src/index.ts)
 <a id="fs-events"></a>
 
 ### `fs/*` events
+
+<a id="fsbefore-access--serial"></a>
+
+#### `fs/before-access` — serial
+
+Check a file tool's local targets before content access, mutation preflight or provider locks. Listeners run in order and must observe cancellation while waiting. Reject to stop the call.
+
+```ts cordis-catalog
+/**
+ * Check a file tool's local targets before content access, mutation preflight or provider locks.
+ * Listeners run in order and must observe cancellation while waiting. Reject to stop the call.
+ * @param request - resolved targets, calling execution and cancellation signal.
+ * @mode serial
+ */
+'fs/before-access'(request: FsAccessRequest): Promise<void>
+```
+
+Source: [`packages/fs/fs/src/index.ts`](../../packages/fs/fs/src/index.ts)
 
 <a id="fsdelete-intent--waterfall"></a>
 

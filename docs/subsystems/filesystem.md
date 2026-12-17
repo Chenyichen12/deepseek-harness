@@ -302,7 +302,7 @@ interface FsEditOutcome {
 
 ## The fs policy events (provider contract vocabulary)
 
-`dsh-fs` owns four events for mutation consumers and observation policy. Consumers dispatch intents before operations and record completed effects; they do not depend on the policy plugin. They carry only `dsh-fs` vocabulary plus an opaque `object` actor — no model-facing concepts and no agent/session owner structure.
+`dsh-fs` defines five access and mutation events. Local file tools await `fs/before-access` with all targets before reading content or preparing changes. Listeners can defer or reject access. Once admitted, tools still check their mutation policies. Events use filesystem types and an opaque `object` actor.
 
 `fs/write-intent`, `fs/edit-intent`, and `fs/delete-intent` are **single-slot decision waterfalls**: the tool dispatches each with a default thunk returning `undefined` (the bare provider), and a listener fully decides without calling `next()`. The slot is first-wins by registration order — the policy plugin owning it is a deployment convention, not an enforced invariant. `fs/observed` is a fire-and-forget recording event carrying an `FsObservation`: present at a version or confirmed absent. It is dispatched with a plain `ctx.emit`; its listener MUST be synchronous and side-effect-only, because the tool does NOT guard the emit — a throwing listener can replace a read error or surface as the tool's `isError` result after a mutation already succeeded. The generated [cordis surface](#cordis-surface) below shows the exact signatures.
 
@@ -655,6 +655,24 @@ Source: [`packages/fs/fs/src/index.ts`](../../packages/fs/fs/src/index.ts)
 <a id="fs-events"></a>
 
 ### `fs/*` events
+
+<a id="fsbefore-access--serial"></a>
+
+#### `fs/before-access` — serial
+
+Check a file tool's local targets before content access, mutation preflight or provider locks. Listeners run in order and must observe cancellation while waiting. Reject to stop the call.
+
+```ts cordis-catalog
+/**
+ * Check a file tool's local targets before content access, mutation preflight or provider locks.
+ * Listeners run in order and must observe cancellation while waiting. Reject to stop the call.
+ * @param request - resolved targets, calling execution and cancellation signal.
+ * @mode serial
+ */
+'fs/before-access'(request: FsAccessRequest): Promise<void>
+```
+
+Source: [`packages/fs/fs/src/index.ts`](../../packages/fs/fs/src/index.ts)
 
 <a id="fsdelete-intent--waterfall"></a>
 

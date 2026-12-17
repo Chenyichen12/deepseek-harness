@@ -13,7 +13,7 @@ Optional Host-chosen `cwd` selects the child's initial directory; a relative pat
 ```ts type-equiv
 /** Current concurrency capacity of one subagent tree; observing it reserves no slots. */
 interface SubagentCapacity {
-  /** Occupied slots, including starting, resident, and stopping children; excludes the root. */
+  /** Occupied slots, including startup and cleanup. The root and suspended children use none. */
   readonly running: number
   /** Configured maximum; running may exceed it after the limit is lowered. */
   readonly limit: number
@@ -150,6 +150,8 @@ Spawn alone supports an independent `agentPreset`; omission and fork inherit the
 Local child models use the Agent's `modelSelection` projection. Creation records a complete initial choice after inherited history and before publication; later model changes never rewrite the descriptor. The descriptor records identity fields; historical composition fields remain readable. See the [child model rules](../../packages/subagent/subagent/README.md#child-model-choices).
 
 A local child has a durable Session and at most one live activation. The manager reserves identity and capacity, forks the parent's conversation into the child when the provider inherits parent context, and owns input admission, cold resume, and child-first disposal. The activation result settles after resource release and completion notification. Disposal reports cleanup failure separately without replacing a captured result. Structured capture closes input for that activation; a later cold resume does not inherit the output schema.
+
+`suspendActivation` releases capacity while a call waits for an external condition. It preserves the Session and pending call. `resume` reacquires a slot in request order. After a cancelled resume, the next step must reacquire capacity.
 
 ## Agent names
 
@@ -482,6 +484,25 @@ rootOf(caller: Agent): Agent
  * @returns occupied slots and the current limit; this observation reserves no capacity.
  */
 capacityOf(caller: Agent): SubagentCapacity
+
+/**
+ * Immediately lend a running local child's slot to its tree while its tool waits.
+ * Keep the child resident and await resume before the tool continues.
+ * @param agent - the exact live child executing the wait.
+ * @returns a handle that queues for capacity ahead of new activations.
+ * @throws SubagentError for an invalid, closing or already suspended child.
+ */
+suspendActivation(agent: Agent): SubagentSuspension
+
+/**
+ * Reacquire a slot for a queued tool if the previous tool's resume was cancelled.
+ * Only the original suspension handle can resume an uninterrupted wait.
+ * @param agent - the exact live child starting its next operation.
+ * @param signal - cancellation of this operation.
+ * @returns resolves immediately when the child already holds a slot, otherwise after admission.
+ * @throws SubagentError for an invalid child or a suspension still owned by another call.
+ */
+enterActivation(agent: Agent, signal: AbortSignal): Promise<void>
 
 /**
  * Report the model-facing names of a live tree member and its direct creator.

@@ -57,6 +57,7 @@ import type {
 import type {
   SubagentCapabilities,
   SubagentCapacity,
+  SubagentSuspension,
   SubagentActivation,
   SubagentActivationSpec,
   SubagentInterruptAuthority,
@@ -87,6 +88,7 @@ export { ROOT_AGENT_NAME } from './names.ts'
 export type {
   SubagentCapabilities,
   SubagentCapacity,
+  SubagentSuspension,
   SubagentActivation,
   SubagentActivationSpec,
   SubagentInterruptAuthority,
@@ -187,7 +189,7 @@ interface BrowserPromptSource {
 
 /** Host configuration for continuable subagent capacity. */
 export interface Config {
-  /** Maximum live children sharing uninterrupted continuable parent links; defaults to 50. */
+  /** Maximum occupied execution slots per subagent tree. Defaults to 50. */
   maxActiveSubagents: Volatile<number>
   /** Default delegation depth for tools without an explicit limit; defaults to 1. */
   maxDepth: Volatile<number>
@@ -315,6 +317,29 @@ export class SubagentRuntime extends TypertRemoteService {
    */
   capacityOf(caller: Agent): SubagentCapacity {
     return this.requireManager().capacityOf(caller)
+  }
+
+  /**
+   * Immediately lend a running local child's slot to its tree while its tool waits.
+   * Keep the child resident and await resume before the tool continues.
+   * @param agent - the exact live child executing the wait.
+   * @returns a handle that queues for capacity ahead of new activations.
+   * @throws SubagentError for an invalid, closing or already suspended child.
+   */
+  suspendActivation(agent: Agent): SubagentSuspension {
+    return this.requireManager().suspendActivation(agent)
+  }
+
+  /**
+   * Reacquire a slot for a queued tool if the previous tool's resume was cancelled.
+   * Only the original suspension handle can resume an uninterrupted wait.
+   * @param agent - the exact live child starting its next operation.
+   * @param signal - cancellation of this operation.
+   * @returns resolves immediately when the child already holds a slot, otherwise after admission.
+   * @throws SubagentError for an invalid child or a suspension still owned by another call.
+   */
+  enterActivation(agent: Agent, signal: AbortSignal): Promise<void> {
+    return this.requireManager().enterActivation(agent, signal)
   }
 
   /**

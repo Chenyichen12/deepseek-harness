@@ -10,23 +10,54 @@ import type { AssistantOutputFold } from './assistant-output.ts'
 import { epochStopReason } from './lifecycle.ts'
 import { SubagentError } from './error.ts'
 import type { StructuredAttachment } from './structured.ts'
-import type { SubagentResult, SubagentRun, SubagentRunId } from './types.ts'
+import type { SubagentResult, SubagentRun, SubagentRunId, SubagentSuspension } from './types.ts'
+
+/** One reservation retained for the entire lifetime of a child, including waits without a slot. */
+export interface ActivationSlot {
+  /** Relinquish execution capacity while a local tool waits.
+   * @returns a single suspension of this reservation.
+   */
+  suspend(): SubagentSuspension
+  /** Reacquire capacity after a cancelled wait. Another call cannot resume a live suspension.
+   * @param signal - cancellation of the next step or tool operation.
+   * @returns pending admission, or undefined when the child already holds its slot.
+   */
+  enter(signal: AbortSignal): Promise<void> | undefined
+  /** Cancel an outstanding wait when shutdown begins. */
+  close(): void
+  /** End the reservation once cleanup completes. */
+  release(): void
+}
 
 /** Process-local capacity shared by every member of a subagent tree. */
 export class ActivationPool {
-  private readonly slots = new Set<symbol>()
+  private readonly slots = new Set<ActivationSlot>()
+  private readonly waiting = new Map<ActivationSlot, PromiseWithResolvers<void>>()
 
-  /** Slots reserved by starting, resident, or stopping children. */
+  constructor(private readonly limit: () => number) {}
+
+  /** Slots reserved by starting, running, idle or stopping children. */
   get size(): number {
     return this.slots.size
   }
 
+  /** Transfer slots synchronously so new activations cannot pass queued children. */
+  private admitWaiting(): void {
+    for (const [slot, request] of this.waiting) {
+      if (this.slots.size >= this.limit()) break
+      this.waiting.delete(slot)
+      this.slots.add(slot)
+      request.resolve()
+    }
+  }
+
   /**
-   * Reserve before reconstruction; release also tolerates unpublished rollback.
-   * @param capacity - the maximum simultaneous activations in this pool.
-   * @returns an idempotent slot release.
+   * Reserve before reconstruction. Release tolerates unpublished rollback.
+   * @returns one activation's reservation.
    */
-  reserve(capacity: number): () => void {
+  reserve(): ActivationSlot {
+    this.admitWaiting()
+    const capacity = this.limit()
     if (this.slots.size >= capacity) {
       throw new SubagentError(
         `subagent limit reached (active child limit: ${capacity}); wait for an existing child to finish `
@@ -34,9 +65,59 @@ export class ActivationPool {
         'ACTIVATION_LIMIT_REACHED',
       )
     }
-    const slot = Symbol()
+    let state: 'open' | 'cancelled' | 'closed' = 'open'
+    const closing = () => new SubagentError('Cannot resume a closing subagent', 'ACTIVATION_CLOSING')
+    const suspended = () => new SubagentError('Wait for the suspended subagent to resume', 'ACTIVATION_SUSPENDED')
+    const reopen = async (signal: AbortSignal): Promise<void> => {
+      if (state === 'closed') throw closing()
+      state = signal.aborted ? 'cancelled' : 'open'
+      signal.throwIfAborted()
+      const request = Promise.withResolvers<void>()
+      const abort = (): void => {
+        if (this.waiting.get(slot) !== request) return
+        this.waiting.delete(slot)
+        state = 'cancelled'
+        request.reject(signal.reason)
+      }
+      this.waiting.set(slot, request)
+      signal.addEventListener('abort', abort, { once: true })
+      this.admitWaiting()
+      try {
+        await request.promise
+      } finally {
+        signal.removeEventListener('abort', abort)
+      }
+    }
+    const slot: ActivationSlot = {
+      suspend: () => {
+        if (state === 'closed') throw closing()
+        if (!this.slots.delete(slot)) throw suspended()
+        this.admitWaiting()
+        let attempt: Promise<void> | undefined
+        return { resume: signal => attempt ??= reopen(signal) }
+      },
+      enter: (signal) => {
+        signal.throwIfAborted()
+        if (state === 'closed') throw closing()
+        if (this.slots.has(slot)) return
+        if (state !== 'cancelled') throw suspended()
+        return reopen(signal)
+      },
+      close: () => {
+        state = 'closed'
+        const pending = this.waiting.get(slot)
+        if (pending) {
+          this.waiting.delete(slot)
+          pending.reject(closing())
+        }
+      },
+      release: () => {
+        slot.close()
+        if (this.slots.delete(slot)) this.admitWaiting()
+      },
+    }
     this.slots.add(slot)
-    return () => { this.slots.delete(slot) }
+    return slot
   }
 }
 
@@ -45,8 +126,8 @@ export class ActivationPool {
  * The manager owns admission, execution handles, and resource release.
  */
 interface ActivationBase {
-  /** Return this epoch's slot after its handle has finished disposal. */
-  readonly releaseSlot: () => void
+  /** The tree reservation. Maintenance restorations never acquire one. */
+  readonly slot: ActivationSlot | undefined
   /** The durable child this Activation is an epoch of. */
   readonly childId: SessionId
   /** Unique identity shared by this residency epoch's start/end event pair. */

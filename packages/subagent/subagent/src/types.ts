@@ -15,10 +15,20 @@ import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 
 /** Current concurrency capacity of one subagent tree; observing it reserves no slots. */
 export interface SubagentCapacity {
-  /** Occupied slots, including starting, resident, and stopping children; excludes the root. */
+  /** Occupied slots, including startup and cleanup. The root and suspended children use none. */
   readonly running: number
   /** Configured maximum; running may exceed it after the limit is lowered. */
   readonly limit: number
+}
+
+/** One suspension of a local child. Its running tool owns the return to execution. */
+export interface SubagentSuspension {
+  /**
+   * Reacquire one slot before continuing. Repeated calls share the first attempt.
+   * @param signal - cancellation for the wait. An abort removes the request from the queue.
+   * @returns resolves on admission, or rejects on cancellation or child disposal.
+   */
+  resume(signal: AbortSignal): Promise<void>
 }
 
 /** Identifies one subagent residency epoch across its lifecycle event pair. */

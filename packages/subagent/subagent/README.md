@@ -50,13 +50,15 @@ The limits section on the **Plugins → Subagent** page edits the Host’s `suba
 
 ### Activation capacity
 
-Set `maxActiveSubagents` on the host plugin to limit live and materializing children in each subagent tree. It defaults to `50` and accepts positive safe integers. A top-level parent starts a pool shared by its local and external descendants; the root parent consumes no slot. Creation and cold resume reserve before yielding, and disposal returns the slot only after cleanup. A model-selection maintenance restoration reserves none. Instances with pending inbox work and stopping activations remain counted. Sending to a resident child reuses its slot. Delegation depth is a separate policy.
+Set `maxActiveSubagents` on the host plugin to limit occupied execution slots per subagent tree. It defaults to `50` and accepts positive safe integers. Local and external descendants share the pool. The root and model-selection maintenance restorations use no slot. Creation and cold resume reserve before yielding. A child keeps its slot through idle periods, inbox delivery and cleanup unless it explicitly suspends. Delegation depth is independent.
 
-Consumers read the current limit through `ctx.subagents.maxActiveSubagents`; admission samples the same value before every new or cold-resumed Activation. Raising it admits more children in existing trees; lowering it leaves resident children running and refuses further admissions until usage is below the limit.
+A waiting tool can call `ctx.subagents.suspendActivation(agent)` on its own running local child. The call immediately releases its slot and preserves its Session and inbox. A second suspension fails with `ACTIVATION_SUSPENDED`. The tool must await `handle.resume(signal)` before continuing. The pool serves resume requests in FIFO order ahead of new admissions. Repeated calls on the same handle share one attempt.
 
-`ctx.subagents.capacityOf(caller)` returns `{ running, limit }` for the live caller's tree. `running` counts occupied slots, including starting, idle resident, stopping, and external children; it excludes the root and may exceed `limit` after a decrease. Reading capacity reserves no slot.
+Cancellation removes a queued request. A tool queued behind the cancelled operation must await `ctx.subagents.enterActivation(agent, signal)` before proceeding. It reacquires a slot only after a cancelled resume and rejects with `ACTIVATION_SUSPENDED` while the original operation still owns the wait. The runtime also checks admission before the next model step. Disposal rejects a pending resume.
 
-At capacity, creation or cold resume rejects with `ACTIVATION_LIMIT_REACHED` (browser prompts receive `subagent/delivery-unavailable`): wait for a child to finish or continue using the existing agents. Admission does not queue, because a parent waiting for descendants must not wait for its own occupied slot. Slots are process-local and do not constrain cumulative Session history or token usage.
+`ctx.subagents.capacityOf(caller)` reports `{ running, limit }` without reserving capacity. `running` excludes suspended children. The pool reads `ctx.subagents.maxActiveSubagents` when admitting children or returning slots. Lowering the limit leaves current holders running, so `running` can temporarily exceed `limit`.
+
+At capacity, creation and cold resume reject immediately with `ACTIVATION_LIMIT_REACHED` (browser prompts receive `subagent/delivery-unavailable`). Wait for a free slot or use the existing agents. Slots are process-local and do not limit cumulative Session history or token usage.
 
 ### Local and external children
 

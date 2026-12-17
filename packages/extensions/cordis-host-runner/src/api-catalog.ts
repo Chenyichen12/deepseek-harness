@@ -5385,6 +5385,20 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'occupied slots and the current limit; this observation reserves no capacity.',
       },
       {
+        signature: 'suspendActivation(agent: Agent): SubagentSuspension',
+        description: 'Immediately lend a running local child\'s slot to its tree while its tool waits. Keep the child resident and await resume before the tool continues.',
+        parameters: [{ name: 'agent', description: 'the exact live child executing the wait.' }],
+        returns: 'a handle that queues for capacity ahead of new activations.',
+        throws: ['SubagentError for an invalid, closing or already suspended child.'],
+      },
+      {
+        signature: 'enterActivation(agent: Agent, signal: AbortSignal): Promise<void>',
+        description: 'Reacquire a slot for a queued tool if the previous tool\'s resume was cancelled. Only the original suspension handle can resume an uninterrupted wait.',
+        parameters: [{ name: 'agent', description: 'the exact live child starting its next operation.' }, { name: 'signal', description: 'cancellation of this operation.' }],
+        returns: 'resolves immediately when the child already holds a slot, otherwise after admission.',
+        throws: ['SubagentError for an invalid child or a suspension still owned by another call.'],
+      },
+      {
         signature: 'namesOf(agent: Agent): SubagentMemberNames',
         description: 'Report the model-facing names of a live tree member and its direct creator. The root is `lead`; a descendant is the slash-separated path of names from the root, or its Session id when it or a creator below the root has no name.',
         parameters: [{ name: 'agent', description: 'exact live root or resident tree member.' }],
@@ -6905,6 +6919,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'Announces a review change the host accepted through this service: a thread or pending-review write, a submitted review, or a viewed mark.',
     description: 'Announces a review change the host accepted through this service: a thread or pending-review write, a submitted review, or a viewed mark. Changes whose outcome is unknown, refused, stale, or unsupported are not announced. Listener failures are logged without preventing other listeners from running.',
     parameters: [{ name: 'ref', description: 'change request the change went to.' }, { name: 'change', description: 'what changed and the head commit it was made against.' }],
+  },
+  {
+    name: 'fs/before-access',
+    mode: 'serial',
+    signature: '\'fs/before-access\'(request: FsAccessRequest): Promise<void>',
+    summary: 'Check a file tool\'s local targets before content access, mutation preflight or provider locks.',
+    description: 'Check a file tool\'s local targets before content access, mutation preflight or provider locks. Listeners run in order and must observe cancellation while waiting. Reject to stop the call.',
+    parameters: [{ name: 'request', description: 'resolved targets, calling execution and cancellation signal.' }],
   },
   {
     name: 'fs/delete-intent',
@@ -9513,6 +9535,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ForgeWorktreeWaiting',
     declaration: 'export type ForgeWorktreeWaiting = \'creation\' | \'restoration\';',
+  },
+  {
+    name: 'FsAccessRequest',
+    declaration: 'export interface FsAccessRequest {\n    readonly actor: object;\n    readonly targets: readonly {\n        readonly target: FsTarget;\n        readonly path: string;\n        readonly mode: \'read\' | \'write\';\n        readonly type: \'file\' | \'directory\';\n    }[];\n    readonly signal: AbortSignal;\n}',
   },
   {
     name: 'FsDeleteOutcome',
@@ -13112,7 +13138,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentRuntime',
-    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal): Promise<ModelSelection>;\n    async drainDescendants(parents: readonly Agent[]): Promise<void>;\n    listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]>;\n    @Remote({ name: \'prompt\', resources: { session: request => request.childSessionId } })\n    async prompt(request: /* …truncated — full shape in source */',
+    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    suspendActivation(agent: Agent): SubagentSuspension;\n    enterActivation(agent: Agent, signal: AbortSignal): Promise<void>;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal): Promise<ModelSelection>;\n    async drainDescendants(parents: readonly Agent[]): Promise<void>;\n    listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantLi /* …truncated — full shape in source */',
   },
   {
     name: 'SubagentSelectModelReceipt',
@@ -13137,6 +13163,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SubagentStopReasonMap',
     declaration: 'export interface SubagentStopReasonMap {\n    completed: \'completed\';\n    aborted: \'aborted\';\n    error: \'error\';\n    \'max-tokens\': \'max-tokens\';\n    refusal: \'refusal\';\n}',
+  },
+  {
+    name: 'SubagentSuspension',
+    declaration: 'export interface SubagentSuspension {\n    resume(signal: AbortSignal): Promise<void>;\n}',
   },
   {
     name: 'SubprocessCollect',

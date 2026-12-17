@@ -13,7 +13,7 @@
 ```ts type-equiv
 /** Current concurrency capacity of one subagent tree; observing it reserves no slots. */
 interface SubagentCapacity {
-  /** Occupied slots, including starting, resident, and stopping children; excludes the root. */
+  /** Occupied slots, including startup and cleanup. The root and suspended children use none. */
   readonly running: number
   /** Configured maximum; running may exceed it after the limit is lowered. */
   readonly limit: number
@@ -150,6 +150,8 @@ interface ResolvedSubagentStartRequest extends SubagentStartRequest {
 本地子级模型使用 Agent 的 `modelSelection` 投影。创建在继承历史之后、发布之前记录完整的初始选择；后续切换模型不重写 descriptor。descriptor 只记录身份字段；历史组装字段仍可读取。参见[子级模型规则](../../packages/subagent/subagent/README.zh.md#child-model-choices)。
 
 本地子代理拥有持久 Session，最多有一个在线 activation。Manager 预留身份和容量，在提供方继承父级上下文时把父级对话 fork 给子代理，并管理输入准入、冷恢复以及先子后父的释放顺序。activation 结果在资源释放和完成通知之后结算。释放操作单独报告清理失败，不会覆盖已捕获的结果。结构化结果提交会关闭该 activation 的输入；之后的冷恢复不会继承输出 schema。
+
+`suspendActivation` 在调用等待外部条件时释放运行容量，保留原有 Session 和调用。`resume` 按申请顺序重新获取执行槽。取消恢复后，下一步必须先重新获得执行槽。
 
 ## Agent 名称
 
@@ -484,6 +486,25 @@ rootOf(caller: Agent): Agent
  * @returns occupied slots and the current limit; this observation reserves no capacity.
  */
 capacityOf(caller: Agent): SubagentCapacity
+
+/**
+ * Immediately lend a running local child's slot to its tree while its tool waits.
+ * Keep the child resident and await resume before the tool continues.
+ * @param agent - the exact live child executing the wait.
+ * @returns a handle that queues for capacity ahead of new activations.
+ * @throws SubagentError for an invalid, closing or already suspended child.
+ */
+suspendActivation(agent: Agent): SubagentSuspension
+
+/**
+ * Reacquire a slot for a queued tool if the previous tool's resume was cancelled.
+ * Only the original suspension handle can resume an uninterrupted wait.
+ * @param agent - the exact live child starting its next operation.
+ * @param signal - cancellation of this operation.
+ * @returns resolves immediately when the child already holds a slot, otherwise after admission.
+ * @throws SubagentError for an invalid child or a suspension still owned by another call.
+ */
+enterActivation(agent: Agent, signal: AbortSignal): Promise<void>
 
 /**
  * Report the model-facing names of a live tree member and its direct creator.

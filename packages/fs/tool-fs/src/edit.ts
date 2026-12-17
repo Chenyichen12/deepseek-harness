@@ -8,7 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { ToolArgsError, defineTool } from '@deepseek-ai/dsh-tools'
 import type { DiffCallView, DiffResultView, ToolResult } from '@deepseek-ai/dsh-tools'
-import type {} from '@deepseek-ai/dsh-fs'
+import { checkFsAccess } from '@deepseek-ai/dsh-fs'
 import { computeHunkDiffs, diffsFromMeta } from './diff.ts'
 import { remediateFsError } from './error.ts'
 import { mutationResult } from './mutation-result.ts'
@@ -122,6 +122,7 @@ export function applyEditTool(ctx: Context, sandbox: FsSandboxController, select
       const policy = await sandbox.resolvePolicy('edit', args, exec)
       const files = await selection.files(exec)
       const target = await files.fs.resolve(input.filePath, files.resolveOptions)
+      await checkFsAccess(ctx, exec, 'write', [target])
       // Single-slot decision: the policy plugin returns { version: vObserved } or
       // throws FS_NOT_OBSERVED; the bare default is undefined (unconditional edit).
       // No stat — the bare default never manufactures a version basis. The intent

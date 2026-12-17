@@ -70,7 +70,7 @@ Every operation uses a target from `resolve(path, { cwd })`; aliases share an op
 
 ### The `fs/*` policy events
 
-The package declares four events shared by consumers and observation policy; intent waterfalls have one decision owner, and observation recording is synchronous with an opaque actor. Callers dispatch the applicable intent before a mutation and record completed effects afterwards. See [the filesystem subsystem](../../../docs/subsystems/filesystem.md#fs-events) for the event list and signatures.
+Local file tools call `checkFsAccess` to await `fs/before-access` listeners in order before reading content or preparing mutations. Each listener receives all resolved targets together and must honor cancellation while waiting. Rejection or cancellation stops the call before any provider lock. Direct provider calls and tools targeting another execution host skip this check. Each mutation intent still has a single decision owner. The same opaque actor links the request to synchronous `fs/observed` records of completed effects. See [the filesystem subsystem](../../../docs/subsystems/filesystem.md#fs-events) for event signatures.
 
 ### Invariants
 

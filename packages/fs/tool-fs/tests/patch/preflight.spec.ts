@@ -3,9 +3,33 @@ import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { FsError, type FsVersion } from '@deepseek-ai/dsh-fs'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { FsErrorCode } from '@deepseek-ai/dsh-fs'
+import type { FsAccessRequest, FsErrorCode } from '@deepseek-ai/dsh-fs'
 import { expect, it, vi } from 'vitest'
 import { add, move, patch, remove, setup, update } from './harness.ts'
+
+it('checks the entire local patch once before preflight, including both ends of a move', async () => {
+  const t = await setup()
+  await t.file('source', 'old\n')
+  const stat = vi.spyOn(t.fs, 'stat')
+  const denied = new FsError('access denied', 'FS_PERMISSION_DENIED')
+  const requests: FsAccessRequest[] = []
+  t.ctx.on('fs/before-access', async (request) => {
+    requests.push(request)
+    throw denied
+  })
+  await expect(t.run(patch(add('a'), move('source', 'renamed'), remove('./a')))).rejects.toBe(denied)
+  expect(requests).toHaveLength(1)
+  expect(requests[0]?.actor).toBe(t.exec)
+  expect(requests[0]?.signal).toBe(t.exec.signal)
+  expect(requests[0]?.targets).toMatchObject(
+    ['a', 'renamed', 'source'].map(name => ({ path: resolve(t.workspace, name), mode: 'write', type: 'file' })),
+  )
+  expect(stat).not.toHaveBeenCalled()
+  expect(t.observations).toEqual([])
+  expect(await t.bytes('source')).toBe('old\n')
+  await expect(t.bytes('a')).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(t.bytes('renamed')).rejects.toMatchObject({ code: 'ENOENT' })
+})
 
 it('reports syntax errors before resolving paths', async () => {
   const t = await setup()

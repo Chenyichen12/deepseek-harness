@@ -67,6 +67,21 @@ export interface FsTarget {
   displayPath: string
 }
 
+/** All paths a file tool requests together before reading content or preparing a mutation. */
+export interface FsAccessRequest {
+  /** The same execution object sent to `fs/observed`. */
+  readonly actor: object
+  readonly targets: readonly {
+    readonly target: FsTarget
+    /** Canonical absolute path from the provider's processPath. */
+    readonly path: string
+    readonly mode: 'read' | 'write'
+    readonly type: 'file' | 'directory'
+  }[]
+  /** Cancels pending access decisions. */
+  readonly signal: AbortSignal
+}
+
 /**
  * Metadata about a target — what {@link FileSystem.stat} returns. Lets the
  * policy layer reject directories/special files before reading and choose

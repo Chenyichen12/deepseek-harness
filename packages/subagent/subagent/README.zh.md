@@ -50,13 +50,15 @@ kind: "package-reference"
 
 ### Activation 容量
 
-在 Host 插件上设置 `maxActiveSubagents`，限制每棵 subagent 树中在线和正在创建的子级数量。默认值为 `50`，接受正安全整数。顶层父级建立由本地和外部后代共享的池，根父级不占名额。新建和冷恢复在让出执行前预留名额，资源释放完成后才归还。为选模型进行的维护恢复不预留名额。有待处理收件箱内容以及正在停止的 activation 仍计入容量；向驻留子级发送消息复用其名额。委派深度是独立策略。
+在 Host 插件上设置 `maxActiveSubagents`，限制每棵 subagent 树占用的执行名额。默认值为 `50`，接受正安全整数。本地和外部后代共享容量池。根与为选择模型进行的维护恢复不占名额。新建与冷恢复在让出执行前预留名额。除非主动挂起，子级在空闲、收取消息和清理期间持续占用名额。委派深度单独控制。
 
-调用方通过 `ctx.subagents.maxActiveSubagents` 读取当前上限；每次新建或冷恢复 Activation 前，准入也读取同一个值。调高后已有树可接纳更多子代理；调低后驻留子代理继续运行，使用量降至上限以下前拒绝新接纳。
+需要等待的工具可以为正在执行它的本地子级调用 `ctx.subagents.suspendActivation(agent)`。调用立即归还名额，并保留 Session 与收件箱。重复挂起会报 `ACTIVATION_SUSPENDED`。工具必须等待 `handle.resume(signal)` 成功才能继续。容量池按恢复请求的先后顺序分配名额，恢复请求优先于新申请。同一个句柄上的多次调用共享首次恢复操作。
 
-`ctx.subagents.capacityOf(caller)` 返回在线调用方所在树的 `{ running, limit }`。`running` 统计已占用名额，包含启动中、空闲驻留、停止中和外部子级；不包含根，且调低上限后可以超过 `limit`。读取容量不会预留名额。
+取消等待会移除排队的请求。排在已取消操作之后的工具必须等待 `ctx.subagents.enterActivation(agent, signal)` 成功才能继续。只有前一次恢复已取消时，它才会重新申请名额。如果原操作仍在等待，此调用会以 `ACTIVATION_SUSPENDED` 拒绝。运行时也会在下一次模型调用前检查名额。销毁子级会拒绝仍在等待的恢复请求。
 
-容量耗尽时，新建或冷恢复以 `ACTIVATION_LIMIT_REACHED` 拒绝（浏览器消息返回 `subagent/delivery-unavailable`）：等待子代理完成，或继续使用现有代理。接纳不会排队，避免等待后代的父代理又等待自己占用的名额。名额仅存在于当前进程，不限制累计 Session 历史或 token 用量。
+`ctx.subagents.capacityOf(caller)` 返回 `{ running, limit }`，不会预留名额。`running` 不计入已挂起的子级。容量池在接纳子级或归还名额时读取 `ctx.subagents.maxActiveSubagents`。调低上限后，已占用名额的子级继续运行，因此 `running` 可能暂时超过 `limit`。
+
+容量耗尽时，新建和冷恢复立即以 `ACTIVATION_LIMIT_REACHED` 拒绝（浏览器消息返回 `subagent/delivery-unavailable`）。请等待空闲名额或继续使用现有 Agent。名额仅在当前进程内有效，不限制累计 Session 历史或 token 用量。
 
 ### 本地与外部子级
 
