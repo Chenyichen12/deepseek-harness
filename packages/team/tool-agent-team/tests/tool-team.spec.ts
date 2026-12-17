@@ -549,6 +549,40 @@ describe('dsh-tool-team', () => {
     expect(JSON.parse(text(graph))).toMatchObject({ edges: [{ from: replacement.id, to: check.id, reason: 'produce' }] })
   })
 
+  it('keeps a running writer in charge during a paused replan until the owner yields', async () => {
+    const { ctx, lead } = await setup(['hang'])
+    const board = ctx.agentTeams
+    const file = { kind: 'path', type: 'file', path: 'index.js' } as const
+    const writer = await board.createTask(lead, { subject: 'Build', description: 'Generate exports', writes: [file] })
+    const reader = await board.createTask(lead, { subject: 'Verify', description: 'Inspect exports', reads: [file] })
+    await board.schedule(lead, 'start')
+    await vi.waitFor(() => { expect(board.getTask(lead, writer.id).status).toBe('in_progress') })
+    const current = board.getTask(lead, writer.id)
+    const owner = await waitRunning(ctx, current.ownerId!)
+    await board.schedule(lead, 'pause')
+    const target = { task_id: writer.id, expected_revision: current.revision }
+    for (const change of [
+      { action: 'delete' }, { action: 'complete' }, { action: 'release' },
+      { action: 'reassign' }, { action: 'reassign', owner: 'lead' },
+      { action: 'edit', writes: [] }, { action: 'edit', reads: [file] },
+    ]) {
+      const result = await execute(ctx, lead, 'team_task_update', { ...target, ...change })
+      expect(result.error?.info, text(result)).toEqual({ name: 'TeamError', code: 'TEAM_TASK_BLOCKED' })
+      expect(board.getTask(lead, writer.id)).toEqual(current)
+      expect(board.getTask(lead, reader.id)).toMatchObject({ ready: false, resourceBlockedBy: [writer.id] })
+    }
+    const yielded = await execute(ctx, owner, 'team_task_update', { ...target, action: 'yield', output: 'No files changed' })
+    expect(yielded.isError, text(yielded)).toBe(false)
+    expect(board.getTask(lead, reader.id).ready).toBe(false)
+    const removed = await execute(ctx, lead, 'team_task_update', {
+      task_id: writer.id, expected_revision: current.revision + 1, action: 'delete',
+    })
+    expect(removed.isError, text(removed)).toBe(false)
+    const ready = board.getTask(lead, reader.id)
+    expect(ready.ready).toBe(true)
+    expect(ready.resourceBlockedBy).toBeUndefined()
+  })
+
   it('preserves both pending tasks when a batched rewrite is unauthorized or its second revision is stale', async () => {
     const { ctx, lead } = await setup(['hang'])
     const activation = await spawn(ctx, lead, 'worker', 'wait')
@@ -1387,6 +1421,38 @@ describe('dsh-tool-team', () => {
 
 
 describe('Lead-driven automatic work', () => {
+  it('accepts a whole plan in one model response and dispatches only the independent producers', async () => {
+    const file = (path: string) => ({ kind: 'path', type: 'file', path })
+    const left = file('left.ts')
+    const right = file('right.ts')
+    const plan = [
+      { subject: 'Left', reads: [], writes: [left] },
+      { subject: 'Right', reads: [], writes: [right] },
+      { subject: 'Combine', reads: [left, right], writes: [file('index.ts')] },
+    ]
+    const calls = plan.flatMap((task, index) => toolCallResponse('publish-' + String(index), 'team_task_create', {
+      ...task, description: task.subject,
+    }).filter(chunk => 'index' in chunk || index === plan.length - 1)
+      .map(chunk => 'index' in chunk ? { ...chunk, index } : chunk))
+    const { ctx, lead, adapter } = await setup([calls, textResponse('Plan published'), 'hang', 'hang'])
+    await runTurn(lead, 'Plan two modules and an index')
+    expect(adapter.requests).toHaveLength(2)
+    const board = ctx.agentTeams
+    const [a, b, c] = board.listTasks(lead)
+    expect(board.listTasks(lead)).toMatchObject([
+      { subject: 'Left', ready: true },
+      { subject: 'Right', ready: true },
+      { subject: 'Combine', ready: false, resourceBlockedBy: [a!.id, b!.id] },
+    ])
+    expect((await execute(ctx, lead, 'team_schedule_start', { goal: 'Publish both modules and their index' })).isError).toBe(false)
+    await vi.waitFor(() => {
+      expect(board.listTasks(lead).map(task => task.status)).toEqual(['in_progress', 'in_progress', 'pending'])
+    })
+    expect(board.getTask(lead, c!.id).resourceBlockedBy).toEqual([a!.id, b!.id])
+    expect(ctx.subagents.capacityOf(lead).running).toBe(2)
+    await board.schedule(lead, 'pause')
+  })
+
   it('delivers one typed event with the selected strategy or returns inbox input without either', async () => {
     const { ctx, lead } = await setup([])
     const taskId = TeamTaskId('task-1')

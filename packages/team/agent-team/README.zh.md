@@ -193,7 +193,7 @@ flowchart LR
 
 - **一棵树、一套身份。** subagent 运行时解析根并发现后代；Team 不维护第二套成员权限来源。
 - **持久日志、派生状态。** Lead 日志拥有任务和子级目录事实；每个目标 Agent 拥有已接受的消息。
-- **显式权限。** 每个服务方法都接收确切的 live 调用方 `Agent`；任务 owner 或 Lead 可以变更任务，只有 Lead 可以 reassign。
+- **显式权限。** 每个服务方法都要求传入当前实际调用的 `Agent`。持有者或 Lead 可以编辑任务，只有 Lead 可以改派。Worker 运行时，只有它自己能变更读写声明或交出任务。暂停派工期间这条规则仍然有效。
 - **超出上限时明确失败。** `maxTasks` 是经过校验的部署值，耗尽时报告类型化错误，而不是复用 id。
 
 任务提交与 Agent 输入等待保持分离；[`wait_agent`](../../subagent/tool-subagent-control/README.zh.md#wait_agent) 仅等待调用者的收件箱。

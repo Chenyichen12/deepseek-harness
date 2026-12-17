@@ -821,6 +821,8 @@ describe('Team shared task DAG', () => {
       description: 'edited description',
       writeScopes: ['src/nested'],
     })
+    await started.dispose()
+    await waitNoAgent(ctx, editor.id)
     const unassigned = await ctx.agentTeams.updateTask(lead, {
       taskId: task.id, expectedRevision: scopes.revision, action: 'reassign',
     })
@@ -857,9 +859,6 @@ describe('Team shared task DAG', () => {
       taskId: task.id, expectedRevision: narrowed.revision, action: 'reassign', owner: lead.id,
     })
     expect(rootAssigned).toMatchObject({ status: 'in_progress', ownerId: lead.id, ownerName: 'lead' })
-
-    await started.dispose()
-    await waitNoAgent(ctx, editor.id)
   })
 })
 
@@ -1260,7 +1259,8 @@ describe('Team automatic dispatch', () => {
     expect((await board.wait(lead, SIGNAL)).event).toMatchObject({ kind: 'schedule_paused', sequence: 2 })
     await board.schedule(lead, 'resume')
     await help()
-    await board.updateTask(lead, { taskId: b.id, action: 'complete', expectedRevision: board.getTask(lead, b.id).revision })
+    const second = board.getTask(lead, b.id)
+    await board.updateTask(await waitRunning(ctx, second.ownerId!), { taskId: b.id, action: 'complete', expectedRevision: second.revision })
     expect((await board.wait(lead, SIGNAL)).event).toMatchObject({
       kind: 'worker_escalation', sequence: 3, taskId: a.id, conflicts: [{ taskId: c.id }],
     })
@@ -1498,7 +1498,8 @@ describe('Team automatic dispatch', () => {
     await board.updateTask(child, { taskId: tasks[0]!.id, expectedRevision: 3, action: 'complete' })
     await board.schedule(lead, 'resume', undefined, undefined, ['design: approved', 'delivery', 'acceptance'])
     expect(decision).not.toHaveBeenCalled()
-    await board.updateTask(lead, { taskId: tasks[1]!.id, expectedRevision: 3, action: 'complete' })
+    const second = await waitRunning(ctx, board.getTask(lead, tasks[1]!.id).ownerId!)
+    await board.updateTask(second, { taskId: tasks[1]!.id, expectedRevision: 3, action: 'complete' })
     await waiting
     expect(decision).toHaveBeenCalledOnce()
     expect((await board.schedule(lead, 'status')).plan).toEqual(['design: approved', 'delivery', 'acceptance'])
@@ -1703,19 +1704,29 @@ describe('Team automatic dispatch', () => {
     expect(adapter.requests).toHaveLength(0)
   })
 
-  it('fills fifty slots while leaving excess independent work on the board', async () => {
+  it('admits newly discovered work from a worker while all fifty slots are occupied', async () => {
     const { ctx, lead, adapter } = await setup(Array.from({ length: 50 }, () => 'hang' as const))
     const board = ctx.agentTeams
+    const reads = [{ kind: 'path', type: 'file', path: 'shared.ts' }] as const
     for (let i = 0; i < 51; i++) {
-      await board.createTask(lead, { subject: 'Reader ' + String(i), description: 'Inspect independently',
-        reads: [{ kind: 'path', type: 'file', path: 'shared.ts' }], writes: [] })
+      await board.createTask(lead, { subject: 'Reader ' + String(i), description: 'Inspect independently', reads, writes: [] })
     }
     await board.schedule(lead, 'start')
     await vi.waitFor(() => {
       expect(ctx.subagents.capacityOf(lead)).toEqual({ running: 50, limit: 50 })
       expect(board.listTasks(lead).filter(task => task.status === 'in_progress')).toHaveLength(50)
     }, { timeout: 20_000 })
-    expect(board.listTasks(lead).filter(task => task.status === 'pending')).toHaveLength(1)
+    const admitted = board.listTasks(lead)
+    expect(admitted.filter(task => task.status === 'pending')).toHaveLength(1)
+    const parent = admitted.find(task => task.status === 'in_progress')!
+    const worker = await waitRunning(ctx, parent.ownerId!)
+    const discovered = await board.createTask(worker, {
+      parentTaskId: parent.id, subject: 'Document API', description: 'List public exports',
+      reads, writes: [{ kind: 'path', type: 'file', path: 'api.md' }],
+    })
+    expect(discovered).toMatchObject({ status: 'pending', ready: true, parentTaskId: parent.id, createdBy: worker.id })
+    expect(board.listTasks(lead).filter(task => task.status === 'pending')).toHaveLength(2)
+    expect(ctx.subagents.capacityOf(lead)).toEqual({ running: 50, limit: 50 })
     const assignment = JSON.stringify(adapter.requests[0]?.messages)
     expect(assignment).toContain('Publish independent work immediately with team_task_create (parent_task_id:')
     expect(assignment).toContain('even when all slots are busy')

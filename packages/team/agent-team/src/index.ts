@@ -249,6 +249,7 @@ export class TeamService extends TypertRemoteService {
    * @param request - task identity, expected revision, action, and action fields.
    * @param signal - cancellation before the task event is appended; omitted means no cancellation.
    * @returns the committed next task revision.
+   * @throws TEAM_TASK_BLOCKED if the Lead tries to change a running worker's grants or take its assignment away.
    * @throws TEAM_TASK_PERSISTENCE_UNCONFIRMED when the task is visible but durability is unknown; read it before retrying.
    */
   async updateTask(caller: Agent, request: UpdateTeamTaskRequest, signal?: AbortSignal): Promise<TeamTaskView> {

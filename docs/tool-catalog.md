@@ -3242,7 +3242,7 @@ Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-age
 
 ### `team_task_update`
 
-Update a task using its latest revision. To delete obsolete work, redirect explicit dependents first. Resource edges follow reads and writes.
+Update a task using its latest revision. While a worker runs, only that worker can change its grants or give up its task. Redirect explicit dependents before deleting pending work. Resource edges follow reads and writes.
 
 ```json
 {

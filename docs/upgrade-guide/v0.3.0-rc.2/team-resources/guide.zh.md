@@ -17,4 +17,5 @@ description: "团队任务要求声明读写资源，领取有冲突的任务会
 2. 需要在待执行的写入前读取时，在读取声明中指定 `"version":"current"`。默认读取等待计划中的输出。参见[读取版本记录](../../../persistence-changes/2026-12-16-team-read-version.zh.md)。
 3. 处理 `dispatching` 和 `failed` 状态。收到 `TEAM_RESOURCE_CONFLICT` 时先联系占用者协商再重试。
 4. 使用 `team_graph` 核对执行顺序，用 `team_resource_list` 核对占用者。要移除输出，修改写入声明，或通过 `yield` 提交新声明并让出任务。负责人可通过 `team_schedule_start` 启动自动调度。
-5. 单独调用 `team_schedule_wait`。`inputPending` 为真时先处理外部输入。每次按 `event.kind` 和 `strategy` 处理一个事件，再次等待时核对 `event.sequence` 是否递增。收到 `schedule_review` 后验收输出，将本次结果的 `revision` 传给 `team_schedule_finish`。
+5. 若 `team_task_update` 因任务持有者正在运行而返回 `TEAM_TASK_BLOCKED`，请持有者自行修改读写声明、完成或让出任务。暂停派工不会停止运行中的 Worker。交接后先获取最新版本，再编辑、删除或改派任务。
+6. 单独调用 `team_schedule_wait`。`inputPending` 为真时先处理外部输入。每次按 `event.kind` 和 `strategy` 处理一个事件，再次等待时核对 `event.sequence` 是否递增。收到 `schedule_review` 后验收输出，将本次结果的 `revision` 传给 `team_schedule_finish`。

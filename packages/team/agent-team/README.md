@@ -193,7 +193,7 @@ The service is built on four commitments:
 
 - **One tree identity.** The subagent runtime resolves the root and discovers descendants; Team maintains no second membership authority.
 - **Durable log, derived state.** The Lead log owns tasks and child catalog facts; each target Agent owns accepted messages.
-- **Explicit authority.** Every service method takes the exact live calling `Agent`; a task owner or the Lead mutates a task, and only the Lead reassigns one.
+- **Explicit authority.** Every service method takes the exact live calling `Agent`. An owner or the Lead can edit the task. Only the Lead can reassign it. While a worker is running, only that worker can change its resource declarations or give up the assignment. Pausing dispatch leaves this protection in place.
 - **Bounds that fail loud.** `maxTasks` is a validated deployment value, and exhaustion reports a typed error instead of reusing an id.
 
 Task commits stay separate from Agent input waiting; [`wait_agent`](../../subagent/tool-subagent-control/README.md#wait_agent) waits only on the caller’s inbox.

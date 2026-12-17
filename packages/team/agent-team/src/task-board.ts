@@ -370,9 +370,16 @@ export class TeamTaskBoard {
         ...(request.output !== undefined && { output: requiredText(request.output, 'output', 16_384) }),
         revision: current.revision + 1,
       }
+      const editsAccess = request.action === 'edit' &&
+        (request.reads !== undefined || request.writes !== undefined || request.writeScopes !== undefined)
+      // Pausing dispatch does not stop a worker or its in-flight writes.
+      if (lead && !owner && current.status === 'in_progress' && current.ownerId &&
+        (editsAccess || task.status !== current.status || task.ownerId !== current.ownerId) &&
+        this.ctx.agents.get(current.ownerId)?.status === 'running') {
+        throw new TeamError('Ask the running owner to finish, edit access or yield before changing the assignment.', 'TEAM_TASK_BLOCKED')
+      }
       this.assertTaskGraph(state, task)
-      const dependencyChange = request.action === 'yield' || request.action === 'set_dependencies' || (request.action === 'edit' &&
-        (request.reads !== undefined || request.writes !== undefined || request.writeScopes !== undefined))
+      const dependencyChange = request.action === 'yield' || request.action === 'set_dependencies' || editsAccess
       const actor = this.ctx.subagents.namesOf(caller).self
       const logChange = (outcome: 'applied' | 'conflict' | 'unconfirmed', blockers: TeamConflict[] = []) => {
         if (!dependencyChange) return

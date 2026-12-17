@@ -54,7 +54,7 @@ kind: "package-reference"
 - **等待收件箱输入** — `wait_agent` 属于 `@deepseek-ai/dsh-tool-subagent-control`，无需此包即可使用。
 - **创建和联系队友**——`subagent`、`subagent_fork`、`send_message`、`list_agents` 和 `interrupt_agent` 来自子代理工具包，本包不修改它们。
 
-任务 `owner` 参数接受 `list_agents` 显示的名称：`lead`、完整名称（例如 `reviewer/checker`）或 Session id。任务结果以 `owner` 报告该名称；所有者没有名称时报告其 Session id；`unowned: true` 筛选没有所有者的任务，`unowned: false` 筛选已分配任务。`owner` 和 `unowned` 筛选不可同时使用。Team 服务以 `ownerId` Session id 授权所有者，并在分配时将完整名称保存到 `ownerName`。根可将任务重新分配给自身或任意可达的可继续执行后代；历史名册记录不授予权限。其他 agent 自行认领就绪任务。更新会检查归属和修订。
+任务 `owner` 参数接受 `list_agents` 显示的名称：`lead`、完整名称（例如 `reviewer/checker`）或 Session id。任务结果以 `owner` 报告该名称；所有者没有名称时报告其 Session id；`unowned: true` 筛选没有所有者的任务，`unowned: false` 筛选已分配任务。`owner` 和 `unowned` 筛选不可同时使用。Team 服务以 `ownerId` Session id 授权所有者，并在分配时将完整名称保存到 `ownerName`。根可将任务改派给自己或任意可达且可继续执行的后代。历史名册记录不授予权限。若 Worker 仍在运行，Lead 变更其资源、改派、释放、完成或删除任务时会收到 `TEAM_TASK_BLOCKED`。用 `send_message` 请求交接，Worker 让出任务后再读取最新版本。其他 agent 自行认领就绪任务。更新会检查归属和修订。
 
 确定范围后，每项可独立交付的工作立即发一个任务，在描述中注明适用的用户约束。多个任务可以声明同一路径，所有执行槽都已占满时也能发布。Team 模式下，委派和工作流提示会引导智能体通过看板发布普通并行任务。关闭 Team 模式后恢复原提示。
 

@@ -400,7 +400,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.effect(() => tools.register(defineTool({
     name: 'team_task_update',
     host: 'independent',
-    description: 'Update a task using its latest revision. To delete obsolete work, redirect explicit dependents first. Resource edges follow reads and writes.',
+    description: 'Update a task using its latest revision. While a worker runs, only that worker can change its grants or give up its task. Redirect explicit dependents before deleting pending work. Resource edges follow reads and writes.',
     parameters: {
       task_id: { type: 'string', required: true, description: 'Shared task id.' },
       expected_revision: { type: 'integer', required: true, description: 'Current task revision used as the CAS precondition.' },
