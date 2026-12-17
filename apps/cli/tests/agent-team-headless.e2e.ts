@@ -189,7 +189,15 @@ describe('dsh run with Agent Teams enabled', () => {
       const revisions = root.flatMap((event, pos) => event.type === 'team/task'
         ? [{ pos, ...(event.data as { task: TeamTaskSnapshot }).task }] : [])
       expect(revisions.every(task => task.blockedBy.length === 0)).toBe(true)
-      const started = revisions.filter(task => task.status === 'dispatching')
+      // An idle worker can exit during the reservation flush, before receiving its next assignment.
+      const reservations = revisions.filter(task => task.status === 'dispatching')
+      for (const reservation of reservations) {
+        const next = revisions.find(task => task.id === reservation.id && task.revision === reservation.revision + 1)
+        if (next?.status === 'pending') expect(next.ownerId).toBeUndefined()
+        else expect(next).toMatchObject({ status: 'in_progress', ownerId: reservation.ownerId })
+      }
+      const reservedAt = (id: string) => reservations.find(task => task.id === id)!.pos
+      const started = revisions.filter(task => task.status === 'in_progress')
       expect(started).toHaveLength(5)
       expect(started[0]!.id).toBe('task-1')
       expect(started.slice(3).map(task => task.id)).toEqual(['task-2', 'task-5'])
@@ -206,13 +214,10 @@ describe('dsh run with Agent Teams enabled', () => {
       expect(readers[0]!.writes ?? []).toEqual([])
       expect(readers[1]!.writes).toEqual([receipt])
       expect(started[4]!.reads).toEqual([counter])
-      expect(completed[0]!.pos).toBeLessThan(started[1]!.pos)
+      expect(completed[0]!.pos).toBeLessThan(Math.min(reservedAt('task-3'), reservedAt('task-4')))
       expect(started[2]!.pos).toBeLessThan(completed[1]!.pos)
-      expect(completed[2]!.pos).toBeLessThan(started[3]!.pos)
-      expect(completed[3]!.pos).toBeLessThan(started[4]!.pos)
-      const active = revisions.filter(task => task.status === 'in_progress')
-      expect(active).toHaveLength(5)
-      expect(active.find(task => task.id === 'task-3')!.writes ?? []).toEqual([])
+      expect(completed[2]!.pos).toBeLessThan(reservedAt('task-2'))
+      expect(completed[3]!.pos).toBeLessThan(reservedAt('task-5'))
       const writes = root.flatMap((event, pos) => event.type === 'team/resource-write' ? [{ pos, data: event.data }] : [])
       expect(writes.map(event => event.data)).toMatchObject([
         { taskId: 'task-1', writes: [{ resource: counter, version: 1 }] },
