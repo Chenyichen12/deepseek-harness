@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { execa } from 'execa'
 import { describe, expect, it } from 'vitest'
 import { resolveExampleLaunch } from '@deepseek-ai/dsh-loader-smoke'
-import type { TeamTaskSnapshot } from '@deepseek-ai/dsh-agent-team'
+import type { TeamSchedule, TeamTaskSnapshot } from '@deepseek-ai/dsh-agent-team'
 
 const dshBinScript = fileURLToPath(new URL('../src/bin.ts', import.meta.url))
 const tsconfigPath = fileURLToPath(new URL('../../../tsconfig.json', import.meta.url))
@@ -166,6 +166,65 @@ function holdMetrics(log: Record<string, unknown>[]) {
 }
 
 describe('dsh run with Agent Teams enabled', () => {
+  it('replans pending modules during execution and dispatches both before the original producer finishes', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'dsh-team-replan-'))
+    try {
+      await mkdir(join(cwd, 'src'))
+      await writeFile(join(cwd, 'seed.js'), 'export const seed = 7\n')
+      const { stdout, parsed } = await runTeam(cwd, 'TEAM_REPLAN_REPOSITORY')
+      expect(stdout).toContain('TEAM_REPLAN_OK')
+      expect(await readFile(join(cwd, 'src/left.js'), 'utf8')).toBe('export const left = 14\n')
+      expect(await readFile(join(cwd, 'src/right.js'), 'utf8')).toBe('export const right = 8\n')
+      expect(await readFile(join(cwd, 'index.js'), 'utf8')).toBe('export const sum = 22\n')
+      expect(await readFile(join(cwd, 'shared.js'), 'utf8')).toBe('export const archived = 7\n')
+      const files = await readdir(cwd)
+      expect(files).not.toContain('obsolete.js')
+      expect(files).not.toContain('legacy.js')
+
+      const root = parsed.find(log => log[0]?.parentSession === undefined)!
+      expect(waitEvents(root)).toMatchObject([
+        { kind: 'milestone_completed', milestone: 'inspect' },
+        { kind: 'milestone_completed', milestone: 'split' },
+        { kind: 'milestone_completed', milestone: 'assemble' },
+        { kind: 'schedule_review' },
+      ])
+      const schedules = root.flatMap((e, pos) => e.type === 'team/schedule'
+        ? [{ pos, ...(e.data as { schedule: TeamSchedule }).schedule }] : [])
+      const pause = schedules.find(s => s.status === 'paused')!
+      const resume = schedules.find(s => s.status === 'running' && s.pos > pause.pos)!
+      expect(pause.plan).toEqual(['inspect', 'legacy'])
+      expect(resume.plan).toEqual(['split', 'assemble'])
+      expect(schedules.at(-1)?.status).toBe('finished')
+      const tasks = root.flatMap((e, pos) => e.type === 'team/task'
+        ? [{ pos, ...(e.data as { task: TeamTaskSnapshot }).task }] : [])
+      expect(tasks.every(t => !t.blockedBy.length)).toBe(true)
+      const transition = (id: string, status: TeamTaskSnapshot['status']) => tasks.find(t => t.id === id && t.status === status)!
+      const producer = transition('task-1', 'in_progress')
+      for (const id of ['task-4', 'task-5']) {
+        expect(transition(id, 'pending')).toMatchObject({ parentTaskId: producer.id, createdBy: producer.ownerId })
+      }
+      expect(tasks.filter(t => t.id === 'task-3').map(t => t.status)).toEqual(['pending', 'deleted'])
+      expect(tasks.filter(t => t.pos > pause.pos && t.pos < resume.pos)).toMatchObject([
+        { id: 'task-3', status: 'deleted' },
+        { id: 'task-2', status: 'pending', phase: 'assemble' },
+        { id: 'task-6', status: 'pending', writes: [{ path: 'src/right.js' }] },
+        { id: 'task-4', status: 'pending', reads: [{ path: 'seed.js' }], writes: [{ path: 'src/left.js' }] },
+        { id: 'task-2', status: 'pending', writes: [{ path: 'index.js' }] },
+      ])
+      const modules = ['task-4', 'task-6']
+      const starts = modules.map(id => transition(id, 'in_progress').pos)
+      const ends = modules.map(id => transition(id, 'completed').pos)
+      expect(Math.min(...starts)).toBeGreaterThan(resume.pos)
+      expect(Math.max(...starts)).toBeLessThan(Math.min(...ends))
+      const consumer = transition('task-2', 'dispatching')
+      expect(consumer).toMatchObject({ reads: [{ path: 'src/left.js' }, { path: 'src/right.js' }], writes: [{ path: 'index.js' }] })
+      expect(consumer.pos).toBeGreaterThan(Math.max(...ends))
+      expect(consumer.pos).toBeLessThan(transition('task-1', 'completed').pos)
+    } finally {
+      await rm(cwd, { recursive: true, force: true, maxRetries: 3 })
+    }
+  })
+
   it('delivers one queued escalation per Lead wait in arrival order before final review', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'dsh-team-decisions-'))
     try {

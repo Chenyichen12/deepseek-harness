@@ -7,8 +7,8 @@ const left = file('src/left.js')
 const right = file('src/right.js')
 const index = file('index.js')
 const call = (name, args = {}) => ({ name, args })
-const create = (subject, reads, writes, parent_task_id) =>
-  call('team_task_create', { subject, description: subject, reads, writes, parent_task_id })
+const create = (subject, reads, writes, parent_task_id, phase) =>
+  call('team_task_create', { subject, description: subject, reads, writes, parent_task_id, phase })
 const read = target => call('read', { file_path: target.path })
 const write = (target, content) => call('write', { file_path: target.path, content })
 function number(text) {
@@ -20,7 +20,7 @@ function number(text) {
 function decisionAt(text, sequence) {
   const decision = JSON.parse(text)
   assert.equal(decision.inputPending, false)
-  assert.equal(decision.event.sequence, sequence)
+  if (sequence !== undefined) assert.equal(decision.event.sequence, sequence)
   assert.ok(decision.strategy.action.trim())
   return decision
 }
@@ -175,6 +175,87 @@ async function until(gate, label) {
     })])
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/** Replace the legacy pipeline while the original producer retains its grant. */
+export class ReplanScript extends TeamScript {
+  bothStarted = this.gate()
+  assembled = this.gate()
+  producers = 0
+  seed = file('seed.js')
+
+  async * lead() {
+    yield create('Archive the seed', [this.seed], [shared])
+    const consumer = JSON.parse(yield create('Legacy summary', [shared], [file('legacy.js')], undefined, 'legacy'))
+    const stale = JSON.parse(yield create('Legacy copy', [shared], [file('obsolete.js')]))
+    yield call('team_schedule_start', { goal: 'Archive and summarize the seed', plan: ['inspect', 'legacy'] })
+    const { event } = decisionAt(yield call('team_schedule_wait'), 1)
+    assert.equal(event.kind, 'milestone_completed')
+    assert.equal(event.milestone, 'inspect')
+    assert.equal(JSON.parse(yield call('team_schedule_pause')).status, 'paused')
+    yield call('team_task_update', { task_id: stale.id, expected_revision: stale.revision, action: 'delete' })
+    const edited = JSON.parse(yield call('team_task_update', {
+      task_id: consumer.id, expected_revision: consumer.revision, action: 'edit', subject: 'Combine modules', phase: 'assemble',
+    }))
+    yield create('Increment the seed', [this.seed], [right], undefined, 'split')
+    const graph = JSON.parse(yield call('team_graph'))
+    const module = graph.tasks.find(task => task.id === 'task-4')
+    assert.equal(module.status, 'pending')
+    for (const id of [module.id, edited.id]) {
+      assert.ok(graph.edges.some(edge => edge.from === 'task-1' && edge.to === id && edge.resource === 'path:shared.js'))
+    }
+    const changes = [
+      { task_id: module.id, expected_revision: module.revision, reads: [this.seed], writes: [left], description: 'Double the seed' },
+      { task_id: edited.id, expected_revision: edited.revision, reads: [left, right], writes: [index], description: 'Sum the two exports' },
+    ]
+    const preview = JSON.parse(yield call('team_graph_plan', { changes }))
+    assert.equal(preview.applied, false)
+    assert.equal(preview.before.running, 1)
+    assert.ok(preview.before.ready < preview.after.ready)
+    assert.equal(preview.after.ready, 2)
+    assert.ok(preview.gainedReady.includes(module.id))
+    const applied = JSON.parse(yield call('team_graph_plan', { changes, apply: true }))
+    assert.deepEqual(applied, { ...preview, applied: true })
+    const plan = ['split', 'assemble']
+    const resumed = JSON.parse(yield call('team_schedule_resume', { plan }))
+    assert.deepEqual(resumed.plan, plan)
+    for (const milestone of plan) {
+      const next = decisionAt(yield call('team_schedule_wait'))
+      assert.equal(next.event.kind, 'milestone_completed')
+      assert.equal(next.event.milestone, milestone)
+    }
+    const review = decisionAt(yield call('team_schedule_wait'))
+    assert.equal(number(yield read(index)), 22)
+    yield finish(review)
+    return 'TEAM_REPLAN_OK'
+  }
+
+  async * worker(task_id) {
+    const { revision } = JSON.parse(yield call('team_task_get', { task_id }))
+    if (task_id === 'task-2') {
+      const sum = number(yield read(left)) + number(yield read(right))
+      yield write(index, 'export const sum = ' + sum + '\n')
+      this.assembled.resolve()
+    } else {
+      const value = number(yield read(this.seed))
+      if (task_id === 'task-1') {
+        yield create('Build modules', [shared], [{ kind: 'path', type: 'directory', path: 'src' }], task_id, 'split')
+        yield create('Check seed', [this.seed], [], task_id, 'inspect')
+        await until(this.assembled, 'assembly independent of the archive')
+        yield write(shared, 'export const archived = ' + value + '\n')
+      } else if (task_id === 'task-5') {
+        assert.equal(value, 7)
+      } else {
+        assert.ok(task_id === 'task-4' || task_id === 'task-6')
+        if (++this.producers === 2) this.bothStarted.resolve()
+        await until(this.bothStarted, 'both independent producers')
+        if (task_id === 'task-4') yield write(left, 'export const left = ' + (value * 2) + '\n')
+        else yield write(right, 'export const right = ' + (value + 1) + '\n')
+      }
+    }
+    yield call('team_task_update', { task_id, expected_revision: revision, action: 'complete' })
+    return 'Done'
   }
 }
 

@@ -2,7 +2,7 @@
 
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import { DecisionScript, HoldReviewScript, RepositoryScript } from './team-graph-script.mjs'
+import { DecisionScript, HoldReviewScript, ReplanScript, RepositoryScript } from './team-graph-script.mjs'
 
 let nextCall = 0
 
@@ -209,6 +209,7 @@ class TeamFixtureAdapter extends LlmAdapter {
     const task = taskContent?.filter(block => block.type === 'text').map(block => block.text).join('\n')
     if (!this.repository && task === 'TEAM_GRAPH_REPOSITORY') this.repository = new RepositoryScript()
     if (!this.repository && task === 'TEAM_FIFO_REPOSITORY') this.repository = new DecisionScript()
+    if (!this.repository && task === 'TEAM_REPLAN_REPOSITORY') this.repository = new ReplanScript()
     if (this.repository) {
       const step = await this.repository.step(options, latestToolText(options.messages))
       yield* step.done ? textChunks(step.value) : toolChunks([step.value])

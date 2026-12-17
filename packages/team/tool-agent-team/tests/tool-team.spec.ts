@@ -495,6 +495,66 @@ describe('dsh-tool-team', () => {
     expect(ctx.agentTeams.getTask(lead, reader.id)).toMatchObject({ reads, revision: 2, ready: true })
   })
 
+  it('replaces a producer only after removing the explicit dependency and retains the derived read edge', async () => {
+    const { ctx, lead } = await setup([])
+    const file = { kind: 'path', type: 'file', path: 'generated.js' }
+    const create = async (subject: string, fields: object) => {
+      const result = await execute(ctx, lead, 'team_task_create', { subject, description: subject, reads: [], writes: [], ...fields })
+      expect(result.isError, text(result)).toBe(false)
+      return JSON.parse(text(result)) as { id: string; revision: number }
+    }
+    const old = await create('Legacy build', { writes: [file] })
+    const check = await create('Check exports', { reads: [file], blocked_by: [old.id] })
+    const replacement = await create('New build', { writes: [file] })
+    const remove = () => execute(ctx, lead, 'team_task_update', {
+      action: 'delete', task_id: old.id, expected_revision: old.revision,
+    })
+    expect((await remove()).error?.info).toEqual({ name: 'TeamError', code: 'TEAM_TASK_HAS_DEPENDENTS' })
+    const change = await execute(ctx, lead, 'team_task_update', {
+      action: 'set_dependencies', task_id: check.id, expected_revision: check.revision, blocked_by: [],
+    })
+    expect(JSON.parse(text(change))).toMatchObject({
+      revision: 2, blockedBy: [], resourceBlockedBy: [old.id, replacement.id], ready: false,
+    })
+    expect(JSON.parse(text(await remove()))).toMatchObject({ status: 'deleted' })
+    const current = await execute(ctx, lead, 'team_task_get', { task_id: check.id })
+    expect(JSON.parse(text(current))).toMatchObject({ revision: 2, blockedBy: [], resourceBlockedBy: [replacement.id], ready: false })
+    const graph = await execute(ctx, lead, 'team_graph', {})
+    expect(JSON.parse(text(graph))).toMatchObject({ edges: [{ from: replacement.id, to: check.id, reason: 'produce' }] })
+  })
+
+  it('preserves both pending tasks when a batched rewrite is unauthorized or its second revision is stale', async () => {
+    const { ctx, lead } = await setup(['hang'])
+    const activation = await spawn(ctx, lead, 'worker', 'wait')
+    const worker = await waitRunning(ctx, activation.childId)
+    const file = { kind: 'path', type: 'file', path: 'generated.js' }
+    const reader = await ctx.agentTeams.createTask(lead, { subject: 'Check', description: 'Check exports' })
+    const writer = await ctx.agentTeams.createTask(worker, { subject: 'Build', description: 'Build exports' })
+    const plan = (caller: Agent, revision: number) => execute(ctx, caller, 'team_graph_plan', {
+      apply: true, changes: [
+        { task_id: reader.id, expected_revision: reader.revision, reads: [file] },
+        { task_id: writer.id, expected_revision: revision, writes: [file] },
+      ],
+    })
+    const denied = await plan(worker, writer.revision)
+    expect(denied.error?.info).toEqual({ name: 'TeamError', code: 'TEAM_LEAD_REQUIRED' })
+    expect(ctx.agentTeams.listTasks(lead)).toEqual([reader, writer])
+    const updated = await execute(ctx, lead, 'team_task_update', {
+      task_id: writer.id, expected_revision: writer.revision, action: 'edit', description: 'Build named exports',
+    })
+    const { revision } = JSON.parse(text(updated)) as { revision: number }
+    const before = ctx.agentTeams.listTasks(lead)
+    const stale = await plan(lead, writer.revision)
+    expect(stale.error?.info).toEqual({ name: 'TeamError', code: 'TEAM_TASK_STALE_REVISION' })
+    expect(ctx.agentTeams.listTasks(lead)).toEqual(before)
+    const retried = await plan(lead, revision)
+    expect(JSON.parse(text(retried))).toMatchObject({ applied: true, lostReady: [reader.id] })
+    expect(ctx.agentTeams.getTask(lead, reader.id)).toMatchObject({ revision: 2, reads: [file], resourceBlockedBy: [writer.id] })
+    expect(ctx.agentTeams.getTask(lead, writer.id)).toMatchObject({ revision: 3, writes: [file], description: 'Build named exports' })
+    await activation.dispose()
+    await waitNoAgent(ctx, activation.childId)
+  })
+
   it('reports an optional hold without adding placeholder timing to other graph nodes', async () => {
     const { ctx, lead } = await setup([])
     const file = { kind: 'path', type: 'file', path: 'library.js' } as const
