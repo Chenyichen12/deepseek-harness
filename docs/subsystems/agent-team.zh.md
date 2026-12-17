@@ -77,6 +77,8 @@ interface TeamTaskSnapshot extends TaskDetails {
 
 使用 `TeamGraphQuery` 将 `TeamGraphView` 聚焦于重叠资源或任务及其相邻任务。边由前置任务指向依赖方。`TeamGraphPlan` 针对指定版本提出替换声明，`TeamGraphResult` 比较前后的就绪集合。`TeamDiagnostics` 分别统计显式阻塞和资源阻塞，同时受两者阻塞的任务计入显式阻塞。
 
+`TeamTaskGrant` 包含自动派工的任务编号、首个可编辑版本以及授予该 Worker 的读写范围。Worker 开工时可以在运行时上下文获得这份授权。存在交接记录时需要读取任务。后续编辑会使初始授权快照失效。
+
 `TeamScheduleWaitResult` 包含当前调度状态和版本号。每次决策同时返回带序号的 `TeamLeadEvent` 和对应的 `TeamLeadAction`。收件箱输入中断等待时设置 `inputPending`，保留队列。工具结果记录此次交付。
 
 <a id="web-projection"></a>
@@ -182,6 +184,12 @@ async createTask(caller: Agent, request: CreateTeamTaskRequest, signal?: AbortSi
  * @returns the latest task value and derived readiness diagnostics.
  */
 getTask(caller: Agent, id: TeamTaskId): TeamTaskView
+
+/** Read the initial resource grant without accepting a pending dispatch.
+ * @param caller - live Team member receiving the assignment.
+ * @returns the caller's first active grant, absent for handoffs, later revisions or other members.
+ */
+initialGrant(caller: Agent): TeamTaskGrant | undefined
 
 /** Acknowledge the caller's dispatch before returning its first editable revision.
  * @param caller - live member reading the task.

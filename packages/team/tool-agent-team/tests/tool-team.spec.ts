@@ -296,7 +296,13 @@ describe('dsh-tool-team', () => {
     const leadPrompt = renderPrompt(leadAssembly)
     expect(leadPrompt).toContain('Agent Teams is available in this session')
     expect(leadPrompt).toContain('Default to parallel execution')
-    expect(leadPrompt).toContain('applicable user constraints')
+    expect(leadPrompt).toContain('applicable user constraints on tools, scope and paths')
+    expect(leadPrompt).toContain('when outputs and paths are clear, publish tasks in your first response')
+    expect(leadPrompt).toContain('run discovery alongside known work')
+    expect(leadPrompt).toContain('Batch independent reads')
+    expect(leadPrompt).toContain('use the matching Team grant directly')
+    expect(leadPrompt).toContain('If missing or stale, get the current assignment with team_task_get')
+    expect(leadPrompt).toContain('Add plan milestones only for useful decisions')
     expect(leadPrompt).toContain('one call per distinct task in the same response')
     expect(leadPrompt).toContain('Do not wait for approval, free slots')
     expect(leadPrompt).toContain('team_schedule_start')
@@ -549,6 +555,59 @@ describe('dsh-tool-team', () => {
     expect(JSON.parse(text(graph))).toMatchObject({ edges: [{ from: replacement.id, to: check.id, reason: 'produce' }] })
   })
 
+  it('only gives the assigned worker its original revision and forces a fresh read after a Lead edit', async () => {
+    const { ctx, lead } = await setup(['hang'])
+    const board = ctx.agentTeams
+    const reads = [{ kind: 'path', type: 'file', path: 'input.json', version: 'current' }] as const
+    const writes = [{ kind: 'path', type: 'file', path: 'out.json' }] as const
+    const task = await board.createTask(lead, { subject: 'Build', description: 'Write the result', reads, writes })
+    await board.schedule(lead, 'start')
+    await vi.waitFor(() => { expect(board.getTask(lead, task.id).status).toBe('in_progress') })
+    const assigned = board.getTask(lead, task.id)
+    const worker = await waitRunning(ctx, assigned.ownerId!)
+    expect(board.initialGrant(lead)).toBeUndefined()
+    const grant = board.initialGrant(worker)!
+    expect(grant).toEqual({ taskId: task.id, revision: assigned.revision, reads, writes })
+    grant.reads.length = 0
+    expect(board.initialGrant(worker)?.reads).toEqual(reads)
+    const original = await assembly(ctx, worker)
+    const prefix = 'Team grant '
+    expect(renderContextSnapshot(original)).toContain(prefix + JSON.stringify({
+      task_id: task.id, expected_revision: assigned.revision, reads, writes,
+    }))
+    expect(renderContextSnapshot(await assembly(ctx, lead))).not.toContain(prefix)
+    const changed = await board.updateTask(lead, {
+      taskId: task.id, expectedRevision: assigned.revision, action: 'edit', description: 'Round the result',
+    })
+    expect(board.initialGrant(worker)).toBeUndefined()
+    const refreshed = ctx.systemPrompt.refreshContext(original, { agent: worker, scope: scopeOf(worker.ctx)! })
+    expect(renderContextSnapshot(refreshed)).not.toContain(prefix)
+    const stale = await execute(ctx, worker, 'team_task_update', {
+      action: 'complete', task_id: task.id, expected_revision: grant.revision,
+    })
+    expect(stale.error?.info).toEqual({ name: 'TeamError', code: 'TEAM_TASK_STALE_REVISION' })
+    const current = await execute(ctx, worker, 'team_task_get', { task_id: task.id })
+    expect(JSON.parse(text(current))).toMatchObject({ revision: changed.revision, description: 'Round the result' })
+    await board.schedule(lead, 'pause')
+  })
+
+  it('requires the worker to open an assignment with a saved handoff', async () => {
+    const { ctx, lead } = await setup(['hang'])
+    const board = ctx.agentTeams
+    const pending = await board.createTask(lead, { subject: 'Review', description: 'Finish the review' })
+    const output = 'Only the second chapter remains'
+    await board.updateTask(lead, { taskId: pending.id, action: 'edit', expectedRevision: pending.revision, output })
+    await board.schedule(lead, 'start')
+    await vi.waitFor(() => { expect(board.getTask(lead, pending.id).status).toBe('in_progress') })
+    const task = board.getTask(lead, pending.id)
+    const owner = await waitRunning(ctx, task.ownerId!)
+    expect(board.initialGrant(owner)).toBeUndefined()
+    expect(renderContextSnapshot(await assembly(ctx, owner))).not.toContain('Team grant ')
+    const result = await execute(ctx, owner, 'team_task_get', { task_id: pending.id })
+    expect(JSON.parse(text(result))).toMatchObject({ revision: task.revision, output })
+    await board.schedule(lead, 'pause')
+  })
+
   it('keeps a running writer in charge during a paused replan until the owner yields', async () => {
     const { ctx, lead } = await setup(['hang'])
     const board = ctx.agentTeams
@@ -573,6 +632,7 @@ describe('dsh-tool-team', () => {
     }
     const yielded = await execute(ctx, owner, 'team_task_update', { ...target, action: 'yield', output: 'No files changed' })
     expect(yielded.isError, text(yielded)).toBe(false)
+    expect(board.initialGrant(owner)).toBeUndefined()
     expect(board.getTask(lead, reader.id).ready).toBe(false)
     const removed = await execute(ctx, lead, 'team_task_update', {
       task_id: writer.id, expected_revision: current.revision + 1, action: 'delete',

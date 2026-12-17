@@ -77,6 +77,8 @@ The [resource graph](../../packages/team/agent-team/README.md#resource-graph) de
 
 Use `TeamGraphQuery` to focus a `TeamGraphView` on an overlapping resource or a task and its neighbors. The edge direction is prerequisite to dependent. `TeamGraphPlan` proposes replacement declarations for named revisions. `TeamGraphResult` compares the ready sets before and after. `TeamDiagnostics` counts explicit and resource blockers separately, assigning tasks with both to the explicit count.
 
+A `TeamTaskGrant` contains the task id, first editable revision and granted reads and writes for one scheduled worker. The runtime context can supply this grant when the worker starts. An assignment with handoff notes requires a task read. A later edit invalidates the original grant snapshot.
+
 `TeamScheduleWaitResult` contains the current schedule status and revision. A decision pairs the sequenced `TeamLeadEvent` with its `TeamLeadAction`. A direct inbox interruption sets `inputPending` and preserves the queue. The tool result records the delivery.
 
 <a id="web-projection"></a>
@@ -182,6 +184,12 @@ async createTask(caller: Agent, request: CreateTeamTaskRequest, signal?: AbortSi
  * @returns the latest task value and derived readiness diagnostics.
  */
 getTask(caller: Agent, id: TeamTaskId): TeamTaskView
+
+/** Read the initial resource grant without accepting a pending dispatch.
+ * @param caller - live Team member receiving the assignment.
+ * @returns the caller's first active grant, absent for handoffs, later revisions or other members.
+ */
+initialGrant(caller: Agent): TeamTaskGrant | undefined
 
 /** Acknowledge the caller's dispatch before returning its first editable revision.
  * @param caller - live member reading the task.

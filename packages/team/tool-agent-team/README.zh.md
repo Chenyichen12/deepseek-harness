@@ -56,6 +56,8 @@ kind: "package-reference"
 
 任务 `owner` 参数接受 `list_agents` 显示的名称：`lead`、完整名称（例如 `reviewer/checker`）或 Session id。任务结果以 `owner` 报告该名称；所有者没有名称时报告其 Session id；`unowned: true` 筛选没有所有者的任务，`unowned: false` 筛选已分配任务。`owner` 和 `unowned` 筛选不可同时使用。Team 服务以 `ownerId` Session id 授权所有者，并在分配时将完整名称保存到 `ownerName`。根可将任务改派给自己或任意可达且可继续执行的后代。历史名册记录不授予权限。若 Worker 仍在运行，Lead 变更其资源、改派、释放、完成或删除任务时会收到 `TEAM_TASK_BLOCKED`。用 `send_message` 请求交接，Worker 让出任务后再读取最新版本。其他 agent 自行认领就绪任务。更新会检查归属和修订。
 
+自动派工进入执行态的第一个版本时，`team:grant` 运行时上下文为 Worker 提供自己的 `task_id`、`expected_revision`、`reads` 和 `writes`。派工尚未完成、任务已修改或完成、存在交接记录时均不提供。授权缺失或过期时，使用 `team_task_get`。每次更新任务仍会校验版本号。
+
 确定范围后，每项可独立交付的工作立即发一个任务，在描述中注明适用的用户约束。多个任务可以声明同一路径，所有执行槽都已占满时也能发布。Team 模式下，委派和工作流提示会引导智能体通过看板发布普通并行任务。关闭 Team 模式后恢复原提示。
 
 计划大幅变化时，可先暂停新派工。用 `set_dependencies` 调整显式依赖，删除过时的待执行任务，发布替代任务，并更新相关任务的 `phase` 以匹配新计划。用 `team_graph_plan` 批量预演和应用待执行任务的资源变更，再传入新 `plan` 恢复调度。运行中的 Worker 继续持有资源，直到主动释放或让出任务。
@@ -139,15 +141,15 @@ kind: "package-reference"
 ```markdown
 Agent Teams is available in this session. Default to parallel execution. Honor the user's scope, limits and requests for extra caution.
 
-Anyone can publish work immediately with team_task_create. Split by independently useful outputs, including implementation, tests, docs and verification. Issue one call per distinct task in the same response. Include acceptance criteria and applicable user constraints. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
+Anyone can publish work immediately with team_task_create. Split implementation, tests, docs and verification by deliverable. Issue one call per distinct task in the same response. Include acceptance criteria and applicable user constraints on tools, scope and paths. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
 
 Declare narrow workspace-relative files or directories in reads and writes, including script outputs. Use [] for none. Shared paths are fine. Readers share access and the scheduler orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
 
-As Lead, publish the first parallel tasks now and start dispatch once with team_schedule_start, a goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. At each decision, publish newly independent work.
+As Lead, when outputs and paths are clear, publish tasks in your first response. Leave input inspection to the owners. If scope is uncertain, run discovery alongside known work. Start dispatch once with team_schedule_start, a goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. At each decision, publish newly independent work.
 
 For a major plan change, pause dispatch with team_schedule_pause if affected tasks could start. Keep running owners in control of their access. Use team_task_update to redirect explicit dependencies and delete obsolete pending tasks. Publish replacements. Preview pending read/write changes together with team_graph_plan, then apply with current revisions and resume with team_schedule_resume and the revised plan. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
 
-Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. Drop reads after last use. Publish stable outputs before releasing writes. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
+Workers use the paths and grants from team_task_get directly. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. Drop reads after last use. Publish stable outputs before releasing writes. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
 ```
 
 #### Token 影响

@@ -1084,6 +1084,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   TeamResourceView: 'agent-team.md',
   TeamSchedule: 'agent-team.md',
   TeamScheduleWaitResult: 'agent-team.md',
+  TeamTaskGrant: 'agent-team.md',
   TeamTaskId: 'agent-team.md',
   TeamTaskView: 'agent-team.md',
   TeamProjection: 'agent-team.md',

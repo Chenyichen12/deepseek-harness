@@ -388,6 +388,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the latest task value and derived readiness diagnostics.',
       },
       {
+        signature: 'initialGrant(caller: Agent): TeamTaskGrant | undefined',
+        description: 'Read the initial resource grant without accepting a pending dispatch.',
+        parameters: [{ name: 'caller', description: 'live Team member receiving the assignment.' }],
+        returns: 'the caller\'s first active grant, absent for handoffs, later revisions or other members.',
+      },
+      {
         signature: 'async readAssignment(caller: Agent, id: TeamTaskId): Promise<TeamTaskView>',
         description: 'Acknowledge the caller\'s dispatch before returning its first editable revision.',
         parameters: [{ name: 'caller', description: 'live member reading the task.' }, { name: 'id', description: 'shared task id.' }],
@@ -13435,6 +13441,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'TeamTaskAction',
     declaration: 'export type TeamTaskAction = \'claim\' | \'release\' | \'yield\' | \'edit\' | \'set_dependencies\' | \'escalate\' | \'complete\' | \'reopen\' | \'reassign\' | \'delete\';',
+  },
+  {
+    name: 'TeamTaskGrant',
+    declaration: 'export interface TeamTaskGrant {\n    taskId: TeamTaskId;\n    revision: number;\n    reads: TeamResourceRead[];\n    writes: TeamResource[];\n}',
   },
   {
     name: 'TeamTaskId',

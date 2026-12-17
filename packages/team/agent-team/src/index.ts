@@ -21,6 +21,7 @@ import type { TeamTaskId } from './types.ts'
 import type {
   Config,
   CreateTeamTaskRequest,
+  TeamTaskGrant,
   TeamTaskView,
   TeamDiagnostics,
   TeamGraphQuery,
@@ -221,6 +222,15 @@ export class TeamService extends TypertRemoteService {
    */
   getTask(caller: Agent, id: TeamTaskId): TeamTaskView {
     return this.tasks.get(this.ctx.subagents.rootOf(caller), id)
+  }
+
+  /** Read the initial resource grant without accepting a pending dispatch.
+   * @param caller - live Team member receiving the assignment.
+   * @returns the caller's first active grant, absent for handoffs, later revisions or other members.
+   */
+  initialGrant(caller: Agent): TeamTaskGrant | undefined {
+    const root = this.ctx.subagents.rootOf(caller)
+    return this.schedulers.get(root)?.initialGrant(caller.id)
   }
 
   /** Acknowledge the caller's dispatch before returning its first editable revision.

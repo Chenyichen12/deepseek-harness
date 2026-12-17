@@ -9,12 +9,12 @@ import { LeadDecisions, type WorkerSignal } from './lead/decisions.ts'
 import type { TeamLeadPolicies } from './lead/policies.ts'
 import { TeamError } from './error.ts'
 import type { TeamJournal } from './journal.ts'
-import { holds } from './resources.ts'
+import { access, holds } from './resources.ts'
 import { diagnose } from './diagnostics.ts'
 import { DependencyIndex } from './graph/dependencies.ts'
 import { planDispatch } from './graph/dispatch.ts'
 import type { ResourceHoldTracker, ResourceReviewPolicy } from './graph/holds.ts'
-import type { TeamDiagnostics, TeamSchedule, TeamScheduleWaitResult, TeamTaskId, TeamTaskSnapshot } from './types.ts'
+import type { TeamDiagnostics, TeamSchedule, TeamScheduleWaitResult, TeamTaskGrant, TeamTaskId, TeamTaskSnapshot } from './types.ts'
 
 type DispatchStatus = TeamSchedule & TeamDiagnostics & { writeHotspotThreshold: number }
 
@@ -28,7 +28,7 @@ export class TeamScheduler {
   private admission?: 'running' | 'paused' | 'finished'
   private dirty = false
   private driving?: Promise<void>
-  private readonly workers = new Set<SessionId>()
+  private readonly workers = new Map<SessionId, TeamTaskSnapshot>()
   /** Idle workers can exit during the reservation flush, before any message is sent. */
   private readonly unsent = new Set<SessionId>()
   private readonly starting = new Set<SessionId>()
@@ -143,7 +143,7 @@ export class TeamScheduler {
     const holders = tasks.filter(holds)
     const { running, limit } = this.ctx.subagents.capacityOf(this.root)
     const busy = new Set(holders.map(task => task.ownerId))
-    const idle = [...this.workers].filter(id => !this.starting.has(id) && !busy.has(id) && this.ctx.agents.get(id)?.status === 'idle')
+    const idle = [...this.workers.keys()].filter(id => !this.starting.has(id) && !busy.has(id) && this.ctx.agents.get(id)?.status === 'idle')
     const admitting = [...this.starting].filter(id => !this.ctx.agents.get(id)).length
     return { holders, idle, slots: idle.length + Math.max(0, limit - running - admitting) }
   }
@@ -312,7 +312,9 @@ export class TeamScheduler {
         }
         for (const task of selected) this.age.delete(task.id)
         for (const id of deferredWriters) this.age.set(id, (this.age.get(id) ?? 0) + 1)
-        for (const item of batch) if (!item.reuse) this.workers.add(item.ownerId)
+        for (const { ownerId, task, reuse } of batch) {
+          if (!reuse || this.workers.has(ownerId)) this.workers.set(ownerId, task)
+        }
         return batch
       })
       if (!reservations) continue
@@ -330,13 +332,11 @@ export class TeamScheduler {
   private async launch(task: TeamTaskSnapshot, ownerId: SessionId, reuse: boolean) {
     const root = this.root
     const prompt = [{ type: 'text' as const, text: 'Execute assigned Team task ' + task.id + ': ' + task.subject +
-      '. Read team_task_get first. Publish independent work immediately with team_task_create (parent_task_id: ' + task.id + '), ' +
-      'even when all slots are busy. Pass on user constraints and keep working on your own part. ' +
-      'Use narrow reads and writes. Prioritize outputs that other workers need. ' +
-      'Once an output is stable and needs no more edits, release it with team_task_update edit. Drop reads after last use. ' +
-      'Continue the remaining work without waiting for the Lead. ' +
-      'A new input may require yielding for its producer. ' +
-      'Record the result on the board with team_task_update complete and the latest revision. Message the Lead only for decisions. ' + task.description }]
+      '. Use the matching Team grant, or call team_task_get first if missing. Read named inputs together. Search files or list tasks only for missing information. ' +
+      'Publish independent work immediately with team_task_create (parent_task_id: ' + task.id + '), even when all slots are busy. ' +
+      'Pass on user constraints and continue your part. Prioritize shared outputs. ' +
+      'Once an output is stable, release it with team_task_update edit. Drop reads after last use. ' +
+      'Use team_task_update complete with the result and latest revision. ' + task.description }]
     const signal = this.lifetime.signal
     let name: string
     try {
@@ -371,6 +371,21 @@ export class TeamScheduler {
       throw error
     }
     if (!signal.aborted) await this.transition(task, 'in_progress', name)
+  }
+
+  /** Return only the first active grant corresponding to the dispatched instructions.
+   * @param owner - live caller's Session id.
+   * @returns detached access, or undefined when a fresh task read is needed.
+   */
+  initialGrant(owner: SessionId): TeamTaskGrant | undefined {
+    const reserved = this.workers.get(owner)
+    if (!reserved || reserved.output !== undefined) return
+    const state = this.journal.state(this.root)
+    if (!state.enabled) return
+    const task = state.tasks.find(item => item.id === reserved.id)
+    // Later edits can change the instructions. Never supply a newer revision for the original prompt.
+    if (task?.status !== 'in_progress' || task.ownerId !== owner || task.revision !== reserved.revision + 1) return
+    return { taskId: task.id, revision: task.revision, ...access(task) }
   }
 
   /** A worker can request its assignment before startActivation returns.

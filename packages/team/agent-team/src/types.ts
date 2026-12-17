@@ -94,6 +94,14 @@ export interface TeamConflict {
   access: 'read' | 'write'
 }
 
+/** Access from an automatically dispatched task's first editable revision. */
+export interface TeamTaskGrant {
+  taskId: TeamTaskId
+  revision: number
+  reads: TeamResourceRead[]
+  writes: TeamResource[]
+}
+
 /** Resource request that failed without changing the task revision. */
 export interface TeamResourceWait {
   taskId: TeamTaskId

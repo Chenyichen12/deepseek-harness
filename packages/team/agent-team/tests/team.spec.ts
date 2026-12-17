@@ -1731,6 +1731,8 @@ describe('Team automatic dispatch', () => {
     expect(assignment).toContain('Publish independent work immediately with team_task_create (parent_task_id:')
     expect(assignment).toContain('even when all slots are busy')
     expect(assignment).toContain('Pass on user constraints')
+    expect(assignment).toContain('Read named inputs together')
+    expect(assignment).toContain('Search files or list tasks only for missing information')
     expect(assignment).toContain('team_task_update complete')
     expect(assignment).toContain('release it with team_task_update edit')
     expect(assignment).toContain('Drop reads after last use')
