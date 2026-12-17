@@ -4,7 +4,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { checkFsAccess, FsError } from '@deepseek-ai/dsh-fs'
+import { FsError } from '@deepseek-ai/dsh-fs'
 import type { FsInfo, FsTarget } from '@deepseek-ai/dsh-fs'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { CallFiles } from './exec-host.ts'
@@ -48,7 +48,6 @@ export async function resolveRegularReadTarget(
   requestedPath: string,
 ): Promise<{ target: FsTarget; info: FsInfo }> {
   const target = await files.fs.resolve(requestedPath, files.resolveOptions)
-  await checkFsAccess(ctx, exec, 'read', [target])
   const info = requireRegularReadTarget(ctx, target, await files.fs.stat(target, exec.signal), exec)
   return { target, info }
 }

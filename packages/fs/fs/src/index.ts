@@ -14,7 +14,6 @@ import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandb
 import type { PatchHunk } from '@deepseek-ai/dsh-fs-patch'
 import { FsError } from './types.ts'
 import type {
-  FsAccessRequest,
   FsDeleteOutcome,
   FsMoveOutcome,
   FsDirEntry,
@@ -38,7 +37,6 @@ export {
   FsVersion,
 } from './types.ts'
 export type {
-  FsAccessRequest,
   FsDeleteOutcome,
   FsMoveOutcome,
   FsMoveSourceFailure,
@@ -61,13 +59,6 @@ declare module '@deepseek-ai/cordis' {
   }
 
   interface Events {
-    /**
-     * Check a file tool's local targets before content access, mutation preflight or provider locks.
-     * Listeners run in order and must observe cancellation while waiting. Reject to stop the call.
-     * @param request - resolved targets, calling execution and cancellation signal.
-     * @mode serial
-     */
-    'fs/before-access'(request: FsAccessRequest): Promise<void>
     /**
      * Single-slot decision for the next {@link FileSystem.writeText}. Calling
      * `next()` yields the bare provider's unconditional write; the first listener
@@ -426,30 +417,6 @@ export abstract class FileSystem extends Service {
     signal?: AbortSignal,
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsMoveOutcome>
-}
-
-/**
- * Await local access checks for one file tool invocation. An execution host owns its own targets.
- * @param ctx - local filesystem and policy listeners.
- * @param actor - tool execution shared with observation and intent events.
- * @param mode - write includes reads needed to prepare a mutation.
- * @param targets - resolved targets, including both ends of a move.
- * @param type - file for content operations, directory for a listing.
- * @throws The listener's refusal or the caller's cancellation reason.
- */
-export async function checkFsAccess(
-  ctx: Context, actor: { readonly signal: AbortSignal; readonly host?: object },
-  mode: 'read' | 'write', targets: readonly FsTarget[], type: 'file' | 'directory' = 'file',
-): Promise<void> {
-  if (actor.host !== undefined || !targets.length) return
-  const { signal } = actor
-  signal.throwIfAborted()
-  await ctx.serial('fs/before-access', {
-    actor,
-    signal,
-    targets: targets.map(target => ({ target, path: ctx.fs.processPath(target), mode, type })),
-  })
-  signal.throwIfAborted()
 }
 
 export default FileSystem

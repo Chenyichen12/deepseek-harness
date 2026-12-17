@@ -73,7 +73,7 @@ interface TeamTaskSnapshot extends TaskDetails {
 
 Tasks in `dispatching` or `in_progress` hold resources. A `failed` task awaits review. Views include creator, source and conflicts.
 
-`team/resource-wait` keeps requested access separate from active grants. A `suspended` Worker retains ownership and lends its execution slot while waiting. After reacquiring capacity the runtime checks the task revision and graph again.
+Agents request new paths with an explicit task edit before using them, including through commands. File tools and searches do not consult the graph before execution. `team/resource-wait` keeps requested access separate from active grants. A `suspended` Worker retains ownership and lends its execution slot while waiting. After reacquiring capacity the runtime checks the task revision and graph again.
 
 The [resource graph](../../packages/team/agent-team/README.md#resource-graph) derives `resourceBlockedBy` from pending declarations, active grants and denied edits. The service recomputes these constraints when the board changes. Explicit `blockedBy` covers prerequisites that cannot be expressed as file access.
 
@@ -225,13 +225,12 @@ listTasks(caller: Agent): TeamTaskView[]
  */
 async updateTask(caller: Agent, request: UpdateTeamTaskRequest, signal?: AbortSignal): Promise<TeamTaskView>
 
-/** Acquire all paths of an operation before allowing it to run.
- * @param caller - exact live member performing the operation.
- * @param request - canonical workspace files and directories to access together.
- * @param signal - operation cancellation while waiting for access or execution capacity.
- * @returns a lease to finish even on failure, including for an unassigned Lead reading a free path.
+/** Record confirmed file changes without requesting access or revising the task.
+ * @param caller - member whose local tool made the changes.
+ * @param changes - successful file mutations in commit order.
+ * @returns completion after publishing writes attributable to an active assignment.
  */
-async beginAccess(caller: Agent, request: TeamAccessRequest, signal: AbortSignal): Promise<TeamAccessLease>
+async recordWrites(caller: Agent, changes: readonly TeamResourceMutation[]): Promise<void>
 
 /** Inspect the live resource-derived order without reserving work.
  * @param caller - live member of the enabled Team.

@@ -244,7 +244,6 @@ describe('Team resource versions', () => {
     commit(2, writer.id, { resource: file, version: 4 }),
     commit(2, writer.id, { resource: file, version: 2 }),
     commit(2, writer.id, { resource: file, version: 3 }, { resource: sibling, version: 3 }),
-    commit(2, writer.id, { resource: file, version: 3 }, { resource: { ...file, path: 'src/data2/out' }, version: 1 }),
     commit(2, writer.id, { resource: directory, version: 4 }),
     commit(2, writer.id, { resource: file, version: 0 }),
     commit(2, writer.id),
@@ -260,7 +259,14 @@ describe('Team resource versions', () => {
   it('requires an active writer and version one for a new file', () => {
     expect(project(ROOT, [initial, commit(1, writer.id, { resource: file, version: 2 })]).failure).toMatch(/contiguous/)
     expect(project(ROOT, [assign({ ...writer, status: 'dispatching' }, 0), first]).failure).toMatch(/active Team task/)
-    expect(project(ROOT, [assign({ ...writer, writes: [], reads: [directory] }, 0), first]).failure).toMatch(/outside/)
+  })
+
+  it('replays observed output independently of the task’s declared inputs and outputs', () => {
+    const state = project(ROOT, [assign({ ...writer, writes: [], writeScopes: [], reads: [directory] }, 0), first])
+    expect(state.failure).toBeUndefined()
+    const view = teamProjectionView(state)
+    expect(view.tasks[0]).toMatchObject({ revision: 1, reads: [directory], writes: [] })
+    expect(view.tasks[0]?.products).toContainEqual({ resource: file, version: 2, deleted: true })
   })
 
   it.each([

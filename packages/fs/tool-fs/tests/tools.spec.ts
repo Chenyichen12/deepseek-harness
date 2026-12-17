@@ -493,22 +493,6 @@ describe('read tool', () => {
     expect(statSpy).not.toHaveBeenCalled()
     expect(readRegular).toHaveBeenCalledTimes(4)
   })
-
-  it('keeps a denied local read out of the compound and ordinary content readers', async () => {
-    const { ctx, fs } = await setup()
-    fs.files.set('key:a.txt', 'private')
-    const readRegular = vi.fn()
-    Object.assign(fs, { readRegular })
-    const readText = vi.spyOn(fs, 'readText')
-    const observed = vi.fn()
-    ctx.on('fs/observed', observed)
-    ctx.on('fs/before-access', async () => { throw new FsError('denied', 'FS_PERMISSION_DENIED') })
-    const result = await call(ctx, 'read', { file_path: 'a.txt' })
-    expect(result.error?.info).toEqual({ name: 'FsError', code: 'FS_PERMISSION_DENIED' })
-    expect(readRegular).not.toHaveBeenCalled()
-    expect(readText).not.toHaveBeenCalled()
-    expect(observed).not.toHaveBeenCalled()
-  })
 })
 
 describe('formatReadOutput footer variants', () => {

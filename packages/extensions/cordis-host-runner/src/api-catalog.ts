@@ -413,10 +413,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['TEAM_TASK_BLOCKED if the Lead tries to change a running worker\'s grants or take its assignment away.', 'TEAM_TASK_PERSISTENCE_UNCONFIRMED when the task is visible but durability is unknown; read it before retrying.'],
       },
       {
-        signature: 'async beginAccess(caller: Agent, request: TeamAccessRequest, signal: AbortSignal): Promise<TeamAccessLease>',
-        description: 'Acquire all paths of an operation before allowing it to run.',
-        parameters: [{ name: 'caller', description: 'exact live member performing the operation.' }, { name: 'request', description: 'canonical workspace files and directories to access together.' }, { name: 'signal', description: 'operation cancellation while waiting for access or execution capacity.' }],
-        returns: 'a lease to finish even on failure, including for an unassigned Lead reading a free path.',
+        signature: 'async recordWrites(caller: Agent, changes: readonly TeamResourceMutation[]): Promise<void>',
+        description: 'Record confirmed file changes without requesting access or revising the task.',
+        parameters: [{ name: 'caller', description: 'member whose local tool made the changes.' }, { name: 'changes', description: 'successful file mutations in commit order.' }],
+        returns: 'completion after publishing writes attributable to an active assignment.',
       },
       {
         signature: 'graph(caller: Agent, query: TeamGraphQuery = {}): TeamGraphView',
@@ -6927,14 +6927,6 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'ref', description: 'change request the change went to.' }, { name: 'change', description: 'what changed and the head commit it was made against.' }],
   },
   {
-    name: 'fs/before-access',
-    mode: 'serial',
-    signature: '\'fs/before-access\'(request: FsAccessRequest): Promise<void>',
-    summary: 'Check a file tool\'s local targets before content access, mutation preflight or provider locks.',
-    description: 'Check a file tool\'s local targets before content access, mutation preflight or provider locks. Listeners run in order and must observe cancellation while waiting. Reject to stop the call.',
-    parameters: [{ name: 'request', description: 'resolved targets, calling execution and cancellation signal.' }],
-  },
-  {
     name: 'fs/delete-intent',
     mode: 'waterfall',
     signature: '\'fs/delete-intent\'(target: FsTarget, actor: object | undefined, next: () => { version: FsVersion } | undefined | Promise<{ version: FsVersion } | undefined>): Promise<{ version: FsVersion } | undefined>',
@@ -9541,10 +9533,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ForgeWorktreeWaiting',
     declaration: 'export type ForgeWorktreeWaiting = \'creation\' | \'restoration\';',
-  },
-  {
-    name: 'FsAccessRequest',
-    declaration: 'export interface FsAccessRequest {\n    readonly actor: object;\n    readonly targets: readonly {\n        readonly target: FsTarget;\n        readonly path: string;\n        readonly mode: \'read\' | \'write\';\n        readonly type: \'file\' | \'directory\';\n    }[];\n    readonly signal: AbortSignal;\n}',
   },
   {
     name: 'FsDeleteOutcome',
@@ -13363,14 +13351,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type TableValueOf<S extends DomainSpec, N extends keyof S[\'tables\']> = S[\'tables\'][N] extends DomainTableSpec<string, infer V> ? V : never;',
   },
   {
-    name: 'TeamAccessLease',
-    declaration: 'export interface TeamAccessLease {\n    readonly grant?: TeamTaskGrant;\n    finish(writes: readonly Omit<TeamResourceWrite, \'version\'>[]): Promise<void>;\n}',
-  },
-  {
-    name: 'TeamAccessRequest',
-    declaration: 'export interface TeamAccessRequest {\n    reads: readonly TeamResourceRead[];\n    writes: readonly TeamResource[];\n    scan?: boolean;\n}',
-  },
-  {
     name: 'TeamConflict',
     declaration: 'export interface TeamConflict {\n    resource: TeamResourceId;\n    taskId: TeamTaskId;\n    owner: string;\n    access: \'read\' | \'write\';\n}',
   },
@@ -13465,6 +13445,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'TeamResourceKindMap',
     declaration: 'export interface TeamResourceKindMap {\n    path: {\n        path: string;\n        type: \'file\' | \'directory\';\n    };\n}',
+  },
+  {
+    name: 'TeamResourceMutation',
+    declaration: 'export type TeamResourceMutation = Omit<TeamResourceWrite, \'version\'>;',
   },
   {
     name: 'TeamResourceRead',

@@ -73,7 +73,7 @@ interface TeamTaskSnapshot extends TaskDetails {
 
 派发中（`dispatching`）及执行中（`in_progress`）的任务占用资源。`failed` 任务等待负责人处理。任务视图携带创建者、来源和冲突信息。
 
-`team/resource-wait` 将申请与已授权范围分开记录。`suspended` 表示该 Worker 等待资源期间保留归属并归还执行槽。重新获得执行槽后，运行时再次检查任务修订号和资源图。
+智能体在直接访问或通过命令访问新路径前主动编辑任务申请资源。文件和搜索工具执行前不会查询资源图。`team/resource-wait` 将申请与已授权范围分开记录。`suspended` 表示该 Worker 等待资源期间保留归属并归还执行槽。重新获得执行槽后，运行时再次检查任务修订号和资源图。
 
 [资源图](../../packages/team/agent-team/README.zh.md#resource-graph)根据待执行任务的声明、生效的占用和被拒绝的变更推导 `resourceBlockedBy`。任务板发生变化后，服务重新计算约束。显式 `blockedBy` 用于无法通过文件读写表达的前置条件。
 
@@ -225,13 +225,12 @@ listTasks(caller: Agent): TeamTaskView[]
  */
 async updateTask(caller: Agent, request: UpdateTeamTaskRequest, signal?: AbortSignal): Promise<TeamTaskView>
 
-/** Acquire all paths of an operation before allowing it to run.
- * @param caller - exact live member performing the operation.
- * @param request - canonical workspace files and directories to access together.
- * @param signal - operation cancellation while waiting for access or execution capacity.
- * @returns a lease to finish even on failure, including for an unassigned Lead reading a free path.
+/** Record confirmed file changes without requesting access or revising the task.
+ * @param caller - member whose local tool made the changes.
+ * @param changes - successful file mutations in commit order.
+ * @returns completion after publishing writes attributable to an active assignment.
  */
-async beginAccess(caller: Agent, request: TeamAccessRequest, signal: AbortSignal): Promise<TeamAccessLease>
+async recordWrites(caller: Agent, changes: readonly TeamResourceMutation[]): Promise<void>
 
 /** Inspect the live resource-derived order without reserving work.
  * @param caller - live member of the enabled Team.

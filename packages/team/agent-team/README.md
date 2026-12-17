@@ -76,7 +76,7 @@ A member claims a task to start work, completes it, releases it, or reopens it. 
 
 Use workspace-relative files and directories. Reads can overlap. A write excludes other readers and writers in the same scope, including descendants of a directory. Claims, assignments and changes check the complete declaration in one Lead transaction. A conflicting edit retains the previous grant and task revision.
 
-A local file tool asks for missing access before touching content. The Worker keeps its assignment, releases its execution slot and waits for a board change. After reacquiring a slot it checks the grant again and continues the same call. Cancelling a wait withdraws the request. A `resource_cycle` lets the Lead release a suspended assignment for replanning. Its pending call fails before any file access.
+Team mode prompts agents to request additional paths before using them, including paths accessed through commands. A conflicting Worker edit can suspend the Worker, which keeps its assignment and lends its execution slot. After reacquiring capacity the runtime rechecks the graph and revision. Cancellation withdraws the request. During a `resource_cycle` the Lead can release a suspended assignment for replanning, invalidating the pending edit.
 
 The Lead can supply an ordered list of unique milestone descriptions in `plan` on start or resume. A task's `phase` matches the full entry or the unique name before a colon. Split tasks inherit their source phase by default. Milestones do not serialize work.
 
@@ -137,7 +137,7 @@ Declare the files a task needs and the files it will produce. For example, an as
 
 `team/resource-write` records confirmed file mutations in order. Each write, deletion or move endpoint advances its own version and each enclosing named directory. A failed call records only mutations that succeeded. Declaring or completing a task creates no version. `team_resource_get` reports `version`, `lastWriterTaskId` and, after the second change, `previousWriterTaskId`. Both ids can name the same task. `team_task_get` lists the latest `products` for that task even after it releases access.
 
-Choose at most one selector per read. A file can change several times while one task holds it. Readers cannot access intermediate bytes under that grant. A missing, deleted or superseded product appears in `versionIssues` and blocks admission. Revise the input or schedule regeneration. The graph stores metadata and the workspace holds the current bytes.
+Choose at most one selector per read. A file can change several times while one task holds it. The scheduler admits declared readers after release. A missing, deleted or superseded product appears in `versionIssues` and blocks admission. Revise the input or schedule regeneration. The graph stores metadata and the workspace holds the current bytes.
 
 ```mermaid
 flowchart LR
@@ -153,7 +153,7 @@ flowchart LR
     Scheduler -->|Milestones or failures| Lead
 ```
 
-Use `team_task_update` with `edit` to replace a changed list. Omitting a list preserves it. An empty list drops that access. Finish using removed files first. For a new input with a pending producer, stop safely and `yield` with the revised lists and handoff `output`. The task gives up all grants and waits in the queue. A plain `release` retains the planned inputs and outputs.
+Use `team_task_update` with `edit` to replace a changed list. Omitting a list preserves it. An empty list drops that access. Finish using removed files first. To hand work to a different owner, stop safely and `yield` with the revised lists and handoff `output`. The task gives up all grants and waits in the queue. A plain `release` retains the planned inputs and outputs.
 
 Use `team_graph` at a decision point. Edges point from prerequisite to dependent. `unlocks` counts pending tasks with just this blocker. A cycle label groups tasks that need a change. Other work can proceed. Use `team_graph_plan` to compare ready counts and cycle membership after changing declarations. An active task preview assumes the owner yields unless the change sets `keep_running: true`. This option previews the owner continuing with a subset of the same grants. Only the Lead can apply changes, only to pending tasks, with every expected revision checked before the first write. The scheduler cannot dispatch between changes. Each task has its own log entry. After an unconfirmed save, reread every affected task.
 
@@ -214,7 +214,9 @@ Task commits stay separate from Agent input waiting; [`wait_agent`](../../subage
 | [`src/lead/`](src/lead/) | Event triggers, FIFO delivery and decision strategies |
 | [`src/graph/holds.ts`](src/graph/holds.ts) | Resource wait measurements and next review deadline |
 | [`src/graph/products.ts`](src/graph/products.ts) | Version assignment, writer lookup and input selection |
-| [`src/access.ts`](src/access.ts) | File admission, suspension, resumption and publication |
+| [`src/task-updates.ts`](src/task-updates.ts) | Explicit edits, suspension, retries and cancellation |
+| [`src/task-products.ts`](src/task-products.ts) | Attribution of confirmed writes to live assignments |
+| [`src/workspace.ts`](src/workspace.ts) | Host path normalization for declarations and products |
 | [`src/task-board.ts`](src/task-board.ts) | Task CAS commands, DAG validation, and derived views |
 | [`src/journal.ts`](src/journal.ts) | Serialized Lead-log transactions and commit notification |
 | [`src/projection.ts`](src/projection.ts) | Replay of saved mode and task records, publishing the `agentTeam` client view |
@@ -296,7 +298,7 @@ These limits describe what a team cannot do yet or what needs special operationa
 
 - **Whole-view broadcasts** — each task change sends the complete non-deleted board to connected browsers.
 - **One process** — members can observe shared filesystem edits; this package provides no worktree, remote member, merge, or filesystem lock.
-- **Filesystem access** — Local file and search tools use the [Team tool plugin](../tool-agent-team/README.md). Other integrations must call `beginAccess` and settle the lease with `finish` even on failure. Shell commands, generators, external edits and remote hosts bypass these checks and version records.
+- **Cooperative access** — The graph orders declared access. File and search tools run without consulting the board, so undeclared operations can conflict. The [Team tool plugin](../tool-agent-team/README.md) reports local writes after execution. Other integrations can call `recordWrites` for confirmed changes. Shell commands, generators, external edits and remote hosts do not report versions automatically.
 - **Notices reach live local members only** — cold members are not restored, and idle members remain idle until explicitly resumed.
 
 - **Communication stays within one tree** — members cannot message unrelated Teams; only ancestors can interrupt descendants.

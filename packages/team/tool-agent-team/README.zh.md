@@ -68,7 +68,7 @@ kind: "package-reference"
 
 使用 `team_task_update` 的 `edit` 操作替换列表，省略列表保留原值，传入 `[]` 清空。申请发生冲突时，Worker 自动等待并归还执行槽。需要主动协商时，设置 `wait_for_resources: false` 以立即获取冲突。若要让出整个任务，可用 `yield` 提交修订后的声明和 `output` 交接说明。
 
-本地的 `read`、`read_image`、`write`、`edit`、`apply_patch` 和 `str_replace_editor` 在访问内容前申请缺少的路径。补丁一次申请所有路径。`glob`、`grep` 和目录查看在调用结束时释放额外读取权限。尽量缩小搜索范围，避免阻塞无关写者。授权变更后用新授权或 `team_task_get` 查询最新修订号。未领取任务的 Lead 可以查看没有活跃写者的路径，修改前需要领取任务。
+团队启动提示要求智能体在直接访问或通过命令访问新输入和输出前先申请资源。文件和搜索工具不会扩展声明或挂起 Worker。本地 `write`、`edit`、`apply_patch` 或 `str_replace_editor` 确认变更后，插件报告实际写入，不改变任务修订号。智能体只有一个运行中任务时，未声明的输出也计入该任务。持有多个任务时，只有写入声明唯一匹配的任务才能确定为产出者。
 
 启动调度或处理完事件、消息后，如果调度仍在运行且没有需要立即处理的事项，Lead 单独调用 `team_schedule_wait`。[Team 服务](../agent-team/README.zh.md) 每次交付一个事件及其 `event.kind` 对应的策略。没有可交付的事件时，调用会挂起。Lead 参考 `strategy.action` 和 `strategy.tools` 处理完当前事件后再等待。用户输入或成员私信会让等待返回 `inputPending: true`，队列中的事件保持不变。Lead 收到 `schedule_review` 并核对产出后，才能用返回的 `revision` 调用 `team_schedule_finish`。
 
@@ -106,7 +106,7 @@ kind: "package-reference"
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口、已移除键拒绝、Team 策略，以及按 Agent 提供的任务工具 |
-| [`src/file-access.ts`](src/file-access.ts) | 解析工作区目标、申请权限并报告已提交的文件变更 |
+| [`src/file-products.ts`](src/file-products.ts) | 执行后报告已确认的本地文件变更 |
 
 ### 策略与工具
 
@@ -144,7 +144,9 @@ kind: "package-reference"
 ##### Team 策略
 
 ```markdown
-Agent Teams is available in this session. Default to parallel execution. Honor the user's scope, limits and requests for extra caution.
+Agent Teams is available in this session. Default to parallel execution. Many agents can work in this workspace at once. Honor the user's scope, limits and requests for extra caution.
+
+Use declared resources immediately. Before you or a program you run reads or writes any other workspace path, request it with team_task_update (action edit, task_id, expected_revision). Include search roots, script inputs and generated files. Send each changed reads or writes list in full, keeping paths still in use. Omit unchanged lists. Wait for the edit to succeed before using new paths. Use the returned revision for your next update.
 
 Anyone can publish work immediately with team_task_create. Split by deliverable. Issue one call per distinct task in the same response. Keep briefs short. Include acceptance criteria and applicable user constraints on tools, scope and paths. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
 
@@ -154,7 +156,7 @@ As Lead, when outputs and paths are clear, publish tasks in your first response.
 
 For a major plan change, pause dispatch with team_schedule_pause if affected tasks could start. Keep running owners in control of their access. Use team_task_update to redirect explicit dependencies and delete obsolete pending tasks. Publish replacements. Preview pending read/write changes together with team_graph_plan, then apply with current revisions and resume with team_schedule_resume and the revised plan. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
 
-Workers use the matching Team grant directly. If missing or stale, get the current assignment with team_task_get. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Local file tools request extra paths automatically and wait for access. Declare script inputs and outputs before running commands. Drop reads after last use. Publish stable outputs before releasing writes. Use the latest task revision after grant changes. Negotiate explicit conflicts via send_message before escalating. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
+Workers use the matching Team grant directly. If missing or stale, get the current assignment with team_task_get. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Drop reads after last use. Publish stable outputs before releasing writes. A contested edit waits for access by default. To negotiate instead, set wait_for_resources to false and use send_message before escalating. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
 ```
 
 #### Token 影响

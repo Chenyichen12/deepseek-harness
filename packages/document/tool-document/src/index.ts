@@ -13,7 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { AttachmentError, type ImageAttachmentRef, type ImageMediaType } from '@deepseek-ai/dsh-attachment'
-import { checkFsAccess, FsError, type FsInfo, type FsTarget } from '@deepseek-ai/dsh-fs'
+import { FsError, type FsInfo, type FsTarget } from '@deepseek-ai/dsh-fs'
 import type {} from '@deepseek-ai/dsh-llm'
 import { SubagentError } from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-skill'
@@ -257,21 +257,22 @@ async function prepareInput(ctx: Context, exec: ToolExecution, operation: Office
     throw officeFailure(operation, input, new OfficeKitError('unavailable', 'The document converter is unavailable.'))
   }
   const cwd = await ctx.workingDirectory.ensure(agent, signal)
-  const target = await ctx.fs.resolve(input, { cwd, signal })
-  await checkFsAccess(ctx, exec, 'read', [target])
-  const info = await readableInput(ctx, target, signal)
+  const { target, info } = await readableInput(ctx, input, { cwd, signal })
   try {
     await authorizeContent(ctx, target, info, signal)
   } catch (error) { throw officeFailure(operation, target.displayPath, error) }
   return { agent, kit, target, source: officeSource(ctx, agent, target, info) }
 }
 
-/** Check the file after access is granted so a wait cannot invalidate the version. */
-async function readableInput(ctx: Context, target: FsTarget, signal: AbortSignal): Promise<FsInfo> {
-  const info = await ctx.fs.stat(target, signal)
+/** Resolve an input through the filesystem backend and require a regular file. */
+async function readableInput(
+  ctx: Context, path: string, options: { cwd: string; signal: AbortSignal },
+): Promise<{ target: FsTarget; info: FsInfo }> {
+  const target = await ctx.fs.resolve(path, options)
+  const info = await ctx.fs.stat(target, options.signal)
   if (info === undefined) throw new FsError(`cannot read "${target.displayPath}": not found`, 'FS_NOT_FOUND')
   if (info.type !== 'file') throw new FsError(`cannot read "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
-  return info
+  return { target, info }
 }
 
 /** Refuse a source whose type or version differs from its authorizing stat. */

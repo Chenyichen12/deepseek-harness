@@ -129,7 +129,7 @@ kind: "package-reference"
 
 ### 各工具流程
 
-本地调用根据会话的工作目录解析路径，等待 `fs/before-access` 监听器检查规范化后的目标。随后，`read` 和 `read_image` 通过一次 `stat` 获取类型、大小和版本。`write` 和 `edit` 从变更意图取得防护，无需单独调用 `stat`。提供方失败会返回类型化的 `FsError` 结果。`apply_patch` 在预检读取前，一次性为所有去重后的已解析路径申请写入权限，包括每次移动的源路径和目标路径。
+四个工具共享同一种流程形态：用调用会话的 cwd 解析路径、运行适用的门禁、恰好执行一次提供方操作，并且只在成功后发出 `fs/observed`。`read` 与 `read_image` 为类型与大小路由付出一次 `stat`；`write` 与 `edit` 不执行 stat，因为防护来自意图槽位，提供方失败以类型化 `FsError` 结果呈现。各工具执行器位于 `src/read.ts`、`src/read-image.ts`、`src/write.ts` 与 `src/edit.ts`。
 
 内部补丁执行器接收原始补丁和已解析的沙箱策略。它建立有序计划，针对模拟状态预检全部操作，再通过 `writeText`、`patchText`、`deleteFile` 或一次 `moveFile` 调用提交。被预检拒绝的操作不产生模拟效果，任何拒绝都会阻止全部写入。沙箱围栏不参与模拟：与 `write`、`edit` 一样由提供方在每次提交时判断，被拒绝的操作使补丁停止并保留之前的操作。语法报告携带解析器失败；预检报告列出被拒绝的操作；提交报告为每个操作保留 `completed`、`failed`、`unknown` 或 `skipped` 状态及已知的 LF 文本变化。未解析的路径保留补丁原始写法；已解析的路径使用提供方显示路径。编程错误使调用拒绝。
 

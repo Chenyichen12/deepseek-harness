@@ -10,6 +10,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { type ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { FsVersion } from '@deepseek-ai/dsh-fs'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { type SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
@@ -80,10 +81,10 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-async function setup(script: ConstructorParameters<typeof MockAdapter>[0], enabled = true) {
+async function setup(script: ConstructorParameters<typeof MockAdapter>[0], enabled = true, workingDirectory = false) {
   const ctx = new Context()
   contexts.add(ctx)
-  await mountAgentLoopTestDependencies(ctx)
+  await mountAgentLoopTestDependencies(ctx, { workingDirectory })
   await mountWorkingDirectoryFixture(ctx)
   const storageRoot = mkdtempSync(join(tmpdir(), 'dsh-tool-team-'))
   roots.push(storageRoot)
@@ -296,6 +297,11 @@ describe('dsh-tool-team', () => {
     const leadPrompt = renderPrompt(leadAssembly)
     expect(leadPrompt).toContain('Agent Teams is available in this session')
     expect(leadPrompt).toContain('Default to parallel execution')
+    expect(leadPrompt).toContain('Many agents can work in this workspace at once')
+    expect(leadPrompt).toContain('Before you or a program you run reads or writes any other workspace path')
+    expect(leadPrompt).toContain('request it with team_task_update (action edit, task_id, expected_revision)')
+    expect(leadPrompt).toContain('Wait for the edit to succeed before using new paths')
+    expect(leadPrompt).not.toContain('request extra paths automatically')
     expect(leadPrompt).toContain('applicable user constraints on tools, scope and paths')
     expect(leadPrompt).toContain('when outputs and paths are clear, publish tasks in your first response')
     expect(leadPrompt).toContain('run discovery alongside known work')
@@ -1190,6 +1196,55 @@ describe('dsh-tool-team', () => {
     expect(ctx.agentTeams.listTasks(lead).map(task => task.subject)).toEqual(['committed', 'failed'])
     await vi.advanceTimersByTimeAsync(10_000)
     expect(await afterCommit.result).toMatchObject({ isError: false, value: { timedOut: true } })
+  })
+
+  it('records only confirmed local mutations and keeps a partial patch even when the tool fails', async () => {
+    const { ctx, lead, fiber } = await setup([], true, true)
+    const base = ctx.workingDirectory.get(lead.session)
+    const file = await ctx.fs.resolve('reported.txt', { cwd: base })
+    const outside = await ctx.fs.resolve('../other.txt', { cwd: base })
+    const present = { kind: 'present', version: FsVersion('file version') } as const
+    const resource = { kind: 'path', type: 'file', path: 'reported.txt' }
+    const record = vi.spyOn(ctx.agentTeams, 'recordWrites').mockResolvedValue(undefined)
+    ctx.tools.register(defineContentToolFixture({
+      name: 'str_replace_editor',
+      description: 'Observe the result of a local editor command',
+      parameters: { command: { type: 'string', required: true } },
+      async execute({ command }, exec) {
+        ctx.emit('fs/observed', file, command === 'insert' ? { kind: 'absent' } : present, exec)
+        ctx.emit('fs/observed', outside, present, exec)
+        return [{ type: 'text', text: 'Editor result' }]
+      },
+    }))
+    ctx.tools.register(defineContentToolFixture({
+      name: 'apply_patch',
+      description: 'Report a committed deletion before a later operation fails',
+      parameters: {},
+      async execute(_args, exec) {
+        ctx.emit('fs/observed', file, { kind: 'absent' }, exec)
+        throw new Error('second change failed')
+      },
+    }))
+    const editor = (command: string) => execute(ctx, lead, 'str_replace_editor', { command })
+    await editor('view')
+    await editor('insert')
+    expect(record).not.toHaveBeenCalled()
+    await editor('str_replace')
+    expect(record).toHaveBeenCalledExactlyOnceWith(lead, [{ resource }])
+    expect(await execute(ctx, lead, 'apply_patch', {})).toMatchObject({ isError: true })
+    expect(record).toHaveBeenLastCalledWith(lead, [{ resource, deleted: true }])
+    const warning = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+    record.mockRejectedValueOnce(new Error('write log unavailable'))
+    const result = await editor('create')
+    expect(result.isError).toBe(false)
+    expect(text(result)).toBe('Editor result')
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('write log unavailable'))
+    await ctx.agentTeams.setEnabled(lead, false)
+    await editor('create')
+    await ctx.agentTeams.setEnabled(lead, true)
+    await fiber.dispose()
+    await editor('create')
+    expect(record).toHaveBeenCalledTimes(3)
   })
 
   it('rolls back plugin registrations after a global tool collision', async () => {

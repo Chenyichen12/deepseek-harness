@@ -6,7 +6,7 @@
 import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { checkFsAccess, FsError } from '@deepseek-ai/dsh-fs'
+import { FsError } from '@deepseek-ai/dsh-fs'
 import type { FsInfo, FsTarget, FsWriteIntent } from '@deepseek-ai/dsh-fs'
 import { truncateWithoutSplittingSurrogatePair } from '@deepseek-ai/dsh-output-retention'
 import { sandboxDenialMarker } from '@deepseek-ai/dsh-sandbox'
@@ -223,17 +223,13 @@ async function viewPath(
   exec: ToolRunContext,
 ): Promise<string> {
   const target = await resolveTarget(ctx, path, exec.signal)
-  const directory = (await ctx.fs.stat(target, exec.signal))?.type === 'directory'
-  if (directory) {
+  const info = await statExisting(ctx, target, 'view', exec)
+  if (info.type === 'directory') {
     if (viewRange !== undefined) {
       throw new ToolArgsError(['The `view_range` parameter is not allowed when `path` points to a directory.'])
     }
-    await checkFsAccess(ctx, exec, 'read', [target], 'directory')
     return listDirectory(ctx, target, maxOutputChars, exec)
   }
-  await checkFsAccess(ctx, exec, 'read', [target])
-  // A wait can outlive the file version seen during directory detection.
-  const info = await statExisting(ctx, target, 'view', exec)
   if (info.type !== 'file') {
     throw new FsError(`cannot view "${target.displayPath}": not a regular file or directory`, 'FS_NOT_REGULAR_FILE')
   }
@@ -252,7 +248,6 @@ async function createFile(
   const content = requiredForCommand(fileText, 'file_text', 'create')
   const sandboxPolicy = policy.resolve(exec)
   const target = await resolveTarget(ctx, path, exec.signal)
-  await checkFsAccess(ctx, exec, 'write', [target])
   const alreadyExists = (cause?: FsError) => new FsError(
     `File already exists at: ${target.displayPath}. Cannot overwrite files using command \`create\`.`,
     'FS_ALREADY_EXISTS',
@@ -296,7 +291,6 @@ async function replaceInFile(
   }
   const sandboxPolicy = policy.resolve(exec)
   const target = await resolveTarget(ctx, path, exec.signal)
-  await checkFsAccess(ctx, exec, 'write', [target])
   const intent = await ctx.waterfall('fs/edit-intent', target, exec, () => undefined)
   const oldValue = requiredForCommand(oldStr, 'old_str', 'str_replace', false)
   const newValue = newStr ?? ''
@@ -350,7 +344,6 @@ async function insertInFile(
   const value = requiredForCommand(newStr, 'new_str', 'insert')
   const sandboxPolicy = policy.resolve(exec)
   const target = await resolveTarget(ctx, path, exec.signal)
-  await checkFsAccess(ctx, exec, 'write', [target])
   const intent = await ctx.waterfall('fs/edit-intent', target, exec, () => undefined)
   const info = await statExisting(ctx, target, 'insert', exec)
   if (info.type !== 'file') {

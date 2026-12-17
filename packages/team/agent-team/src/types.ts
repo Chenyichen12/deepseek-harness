@@ -81,24 +81,8 @@ export interface TeamResourceWrite {
   deleted?: true
 }
 
-/** A tool's complete access set, checked together before it can touch files. */
-export interface TeamAccessRequest {
-  reads: readonly TeamResourceRead[]
-  writes: readonly TeamResource[]
-  /** For discovery tools, read the current tree and release any extra reads when the call ends. */
-  scan?: boolean
-}
-
-/** Admission for one tool call. Settle with the actual mutations, even after partial failure. */
-export interface TeamAccessLease {
-  /** When access changed, contains the latest grant after settlement. */
-  readonly grant?: TeamTaskGrant
-  /** Record successful mutations in commit order and end the operation.
-   * @param writes - confirmed publications, empty for a read or rejected write.
-   * @returns completion after the Lead log is flushed.
-   */
-  finish(writes: readonly Omit<TeamResourceWrite, 'version'>[]): Promise<void>
-}
+/** A confirmed change awaiting its next version on the Team board. */
+export type TeamResourceMutation = Omit<TeamResourceWrite, 'version'>
 
 /** Most recent write of one task to a particular resource. */
 export interface TeamProduct extends TeamResourceWrite {

@@ -13,7 +13,7 @@ import { executeToolFixture, executeModelToolFixture } from '@deepseek-ai/dsh-to
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import * as PtcToolRegistry from '@deepseek-ai/dsh-tool-registry-ptc'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -679,16 +679,6 @@ describe('argument and service preconditions', () => {
 })
 
 describe('image admission failures', () => {
-  it('propagates a local access refusal before loading image bytes', async () => {
-    await writeFile(join(dir, 'red.png'), PNG_1X1)
-    const ctx = await setup()
-    const read = vi.spyOn(ctx.fs, 'readBytes')
-    ctx.on('fs/before-access', async () => { throw new FsError('denied', 'FS_PERMISSION_DENIED') })
-    const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
-    expect(result.error?.info).toEqual({ name: 'FsError', code: 'FS_PERMISSION_DENIED' })
-    expect(read).not.toHaveBeenCalled()
-  })
-
   it('explains how to repair a declared/actual media-type mismatch', async () => {
     await writeFile(join(dir, 'wrong.jpg'), PNG_1X1)
     const ctx = await setup()

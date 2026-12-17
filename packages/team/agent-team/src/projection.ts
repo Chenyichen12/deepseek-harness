@@ -17,7 +17,6 @@ import type {
 } from './types.ts'
 import type { TeamTaskId } from './types.ts'
 import { DependencyIndex } from './graph/dependencies.ts'
-import { covers } from './graph/narrow.ts'
 import { advanceProducts, assertProducers } from './graph/products.ts'
 import { TeamError } from './error.ts'
 import { assertTaskGraphCandidate } from './task-graph.ts'
@@ -192,13 +191,7 @@ function recordWrites(state: TeamProjectionState, { taskId, writes }: SessionEve
   if (task?.status !== 'in_progress' || !task.ownerId || state.waits?.some(wait => wait.taskId === taskId && wait.suspended)) {
     throw new TeamError('A recorded write requires an active Team task', 'TEAM_STATE_CORRUPT')
   }
-  const grant = access(task)
   const products = state.products ?? []
-  for (const write of writes) {
-    if (!grant.writes.some(scope => covers(scope, write.resource))) {
-      throw new TeamError(`Recorded write outside Team task "${taskId}" grants`, 'TEAM_STATE_CORRUPT')
-    }
-  }
   const { changed } = advanceProducts(products, taskId, writes)
   const retained = products.filter(product => product.taskId !== taskId || !changed.has(resourceId(product.resource)))
   return { ...state, products: [...retained, ...changed.values()], tasks: [...state.tasks] }

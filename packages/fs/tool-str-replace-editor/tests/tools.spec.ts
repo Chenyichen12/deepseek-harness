@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { FsError, type FsVersion } from '@deepseek-ai/dsh-fs'
+import type { FsVersion } from '@deepseek-ai/dsh-fs'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -197,30 +197,6 @@ describe('tool-str-replace-editor', () => {
     await fiber.dispose()
     expect(ctx.tools.getAll()).toEqual([])
     expect(ctx.tools.get('str_replace_editor')).toBeUndefined()
-  })
-
-  it('checks directory listings, file reads and all three mutations before access', async () => {
-    const { ctx, root, owner } = await setup()
-    const path = join(root, 'sample.txt')
-    await writeFile(path, 'original')
-    const checks: string[] = []
-    ctx.on('fs/before-access', async ({ targets }) => {
-      for (const target of targets) checks.push(`${target.mode} ${target.type}`)
-      throw new FsError('denied', 'FS_PERMISSION_DENIED')
-    })
-    for (const args of [
-      { command: 'view', path: root },
-      { command: 'view', path },
-      { command: 'create', path: join(root, 'new.txt'), file_text: 'new' },
-      { command: 'str_replace', path, old_str: 'original', new_str: 'changed' },
-      { command: 'insert', path, insert_line: 0, new_str: 'changed' },
-    ]) {
-      const result = await call(ctx, owner, args)
-      expect(result.error?.info).toEqual({ name: 'FsError', code: 'FS_PERMISSION_DENIED' })
-    }
-    expect(checks).toEqual(['read directory', 'read file', 'write file', 'write file', 'write file'])
-    expect(await readFile(path, 'utf8')).toBe('original')
-    await expect(readFile(join(root, 'new.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('creates, views, replaces, and inserts with the canonical model-facing output', async () => {

@@ -7,14 +7,13 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { TeamProjectionState, TeamState } from './projection.ts'
 
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { TeamId, TeamTaskId, TeamTaskSnapshot } from './types.ts'
+import type { TeamId, TeamTaskSnapshot } from './types.ts'
 import { TeamError } from './error.ts'
 
 /** Owns per-Lead transaction order and committed Team event publication. */
 export class TeamJournal {
   private readonly tails = new Map<SessionId, Promise<void>>()
   private readonly changes = new WeakMap<Agent, AbortController>()
-  private readonly operations = new WeakMap<Agent, Set<TeamTaskId>>()
 
   /**
    * @param ctx - Team service context with the injected Session service.
@@ -35,30 +34,6 @@ export class TeamJournal {
     const projection = this.teamProjectionHandle.stateOf(root.session)
     if (projection.failure !== undefined) throw new TeamError(projection.failure, 'TEAM_STATE_CORRUPT')
     return projection
-  }
-
-  /** Preserve the assignment from authorization through publication.
-   * @param root - board owner.
-   * @param id - task checked in this transaction.
-   * @returns disposer to call after recording successful mutations.
-   */
-  holdAssignment(root: Agent, id: TeamTaskId): () => void {
-    this.assertIdle(root, id)
-    const active = this.operations.get(root) ?? new Set<TeamTaskId>()
-    this.operations.set(root, active)
-    active.add(id)
-    return () => { active.delete(id) }
-  }
-
-  /** Reject changes that would invalidate an in-flight operation.
-   * @param root - board owner.
-   * @param id - task whose declarations or lifecycle would change.
-   * @throws TEAM_TASK_BLOCKED if a file tool is still using the grant.
-   */
-  assertIdle(root: Agent, id: TeamTaskId): void {
-    if (this.operations.get(root)?.has(id)) {
-      throw new TeamError('Wait for the file operation to settle before changing the task.', 'TEAM_TASK_BLOCKED')
-    }
   }
 
   /** Subscribe before inspecting an outstanding request so a release cannot be missed.
@@ -127,7 +102,6 @@ export class TeamJournal {
     const tasks = Array.isArray(revisions) ? revisions : [revisions]
     const first = tasks[0]
     if (!first) return
-    for (const task of tasks) this.assertIdle(root, task.id)
     const teamId = brandString<TeamId>(root.id)
     for (const task of tasks) root.session.append('team/task', { version: 3, teamId, task })
     try {

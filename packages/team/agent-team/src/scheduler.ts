@@ -343,7 +343,7 @@ export class TeamScheduler {
   private async launch(task: TeamTaskSnapshot, ownerId: SessionId, reuse: boolean) {
     const root = this.root
     const prompt = [{ type: 'text' as const, text: 'Execute assigned Team task ' + task.id + ': ' + task.subject +
-      '. Use the matching Team grant, or call team_task_get first if missing. Read named inputs together. Search files or list tasks only for missing information. ' +
+      '. Use the matching Team grant, or call team_task_get first if missing. Read named inputs together. Before accessing a new path directly or through a command, request it with team_task_update edit and wait for success. ' +
       'Publish independent work immediately with team_task_create (parent_task_id: ' + task.id + '), even when all slots are busy. ' +
       'Pass on user constraints and continue your part. Prioritize shared outputs. ' +
       'Once an output is stable, release it with team_task_update edit. Drop reads after last use. ' +

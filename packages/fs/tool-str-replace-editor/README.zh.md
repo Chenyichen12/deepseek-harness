@@ -76,7 +76,7 @@ kind: "package-reference"
 
 ### 各命令如何运行
 
-每个命令都会解析绝对路径并等待 `fs/before-access`。`view` 在列出目录前申请目录读取权限，在读取文件内容前申请文件读取权限，等待结束后再获取文件版本。`create`、`str_replace` 和 `insert` 在检查变更防护前申请写入权限。文件读取或写入成功后会发出 `fs/observed`。
+每个命令都先解析绝对路径；修改操作随后遵循同一条共享流程——策略防护、提供方强制执行、成功后记录 `fs/observed`——而 `view` 只执行 stat 并渲染。整个工具——schema、命令分派与查看渲染——都位于 `src/index.ts`。
 
 </details>
 

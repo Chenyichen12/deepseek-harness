@@ -204,31 +204,31 @@ describe('dsh run with Agent Teams enabled', () => {
       ])
       expect(new Set(readers.map(task => task.ownerId)).size).toBe(2)
       expect(readers[0]!.writes ?? []).toEqual([])
+      expect(readers[1]!.writes).toEqual([receipt])
       expect(started[4]!.reads).toEqual([counter])
       expect(completed[0]!.pos).toBeLessThan(started[1]!.pos)
       expect(started[2]!.pos).toBeLessThan(completed[1]!.pos)
       expect(completed[2]!.pos).toBeLessThan(started[3]!.pos)
       expect(completed[3]!.pos).toBeLessThan(started[4]!.pos)
-      const expanded = revisions.find(task => task.id === 'task-3' && task.status === 'in_progress' && task.writes?.length)
-      expect(expanded).toMatchObject({ writes: [receipt], reads: [{ ...counter, producer: 'task-1' }] })
+      const active = revisions.filter(task => task.status === 'in_progress')
+      expect(active).toHaveLength(5)
+      expect(active.find(task => task.id === 'task-3')!.writes ?? []).toEqual([])
       const writes = root.flatMap((event, pos) => event.type === 'team/resource-write' ? [{ pos, data: event.data }] : [])
       expect(writes.map(event => event.data)).toMatchObject([
         { taskId: 'task-1', writes: [{ resource: counter, version: 1 }] },
         { taskId: 'task-3', writes: [{ resource: receipt, version: 1 }] },
         { taskId: 'task-2', writes: [{ resource: counter, version: 2 }] },
       ])
-      expect(expanded!.pos).toBeLessThan(writes[1]!.pos)
-      const scans = revisions.filter(task => task.id === 'task-5' && task.status === 'in_progress' && task.reads!.length > 1)
-      expect(scans.map(task => task.reads!.at(-1))).toEqual([
-        { kind: 'path', type: 'directory', path: '.', version: 'current' }, { ...receipt, version: 'current' },
-      ])
+      const holder = completed.find(task => task.id === 'task-4')!
+      expect(writes[1]!.pos).toBeLessThan(holder.pos)
+      expect(holder.writes).toEqual([receipt])
       expect(completed.at(-1)!.reads).toEqual([counter])
     } finally {
       await rm(cwd, { recursive: true, force: true, maxRetries: 3 })
     }
   })
 
-  it('holds the entire patch until a conflicting writer releases and records both move endpoints', async () => {
+  it('waits for an explicit two-file request before patching and records both move endpoints', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'dsh-team-suspended-patch-'))
     try {
       const { stdout, parsed } = await runTeam(cwd, 'TEAM_SUSPENDED_PATCH', { maxActiveSubagents: 2 })
@@ -261,7 +261,7 @@ describe('dsh run with Agent Teams enabled', () => {
     }
   })
 
-  it('suspends an undeclared read and lends its sole execution slot to the new producer', async () => {
+  it('suspends an explicit read request and lends its sole execution slot to the new producer', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'dsh-team-suspended-read-'))
     try {
       const { stdout, parsed } = await runTeam(cwd, 'TEAM_SUSPENDED_READ', { maxActiveSubagents: 1 })
@@ -284,7 +284,7 @@ describe('dsh run with Agent Teams enabled', () => {
       expect(tasks.filter(task => task.status === 'dispatching')).toHaveLength(2)
       const readerCalls = parsed.find(log => log[0]?.id === reader!.ownerId)!
         .flatMap(event => event.type === 'tool/call' ? [(event.data as { name: string }).name] : [])
-      expect(readerCalls).toEqual(['team_task_get', 'team_task_create', 'read', 'write', 'team_task_get', 'team_task_update'])
+      expect(readerCalls).toEqual(['team_task_get', 'team_task_create', 'team_task_update', 'read', 'write', 'team_task_get', 'team_task_update'])
 
       const input = { kind: 'path', type: 'file', path: 'input.txt' }
       const output = { ...input, path: 'output.txt' }

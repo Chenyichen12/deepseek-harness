@@ -76,7 +76,7 @@ The tool is one schema with four commands over `ctx.fs`. Mutations never touch t
 
 ### How each command runs
 
-Each command resolves the absolute path and awaits `fs/before-access`. `view` requests read access to the directory before listing it or to the file before reading its content. It takes the file version after the wait. `create`, `str_replace` and `insert` request write access before checking mutation guards. Successful file reads and writes emit `fs/observed`.
+Every command resolves the absolute path first; mutations then follow one shared flow — policy guard, provider enforcement, then an `fs/observed` record on success — while `view` only stats and renders. The entire tool — schema, command dispatch, and view rendering — lives in `src/index.ts`.
 
 </details>
 

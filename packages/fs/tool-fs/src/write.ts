@@ -8,7 +8,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { ToolArgsError, defineTool } from '@deepseek-ai/dsh-tools'
 import type { DiffCallView, DiffResultView, ToolResult } from '@deepseek-ai/dsh-tools'
-import { checkFsAccess, type FsWriteOutcome } from '@deepseek-ai/dsh-fs'
+import type { FsWriteOutcome } from '@deepseek-ai/dsh-fs'
+import type {} from '@deepseek-ai/dsh-fs'
 import { computeHunkDiffs, diffsFromMeta, pathFromMeta } from './diff.ts'
 import { remediateFsError } from './error.ts'
 import { mutationResult } from './mutation-result.ts'
@@ -114,7 +115,6 @@ export function applyWriteTool(ctx: Context, sandbox: FsSandboxController, withE
       const policy = await sandbox.resolvePolicy('write', args, exec)
       const files = await selection.files(exec)
       const target = await files.fs.resolve(input.filePath, files.resolveOptions)
-      await checkFsAccess(ctx, exec, 'write', [target])
       // Single-slot decision: the policy plugin produces createIfAbsent/
       // replaceIfVersion; the bare default is undefined (unconditional). No stat.
       const intent = await ctx.waterfall('fs/write-intent', target, exec, () => undefined)

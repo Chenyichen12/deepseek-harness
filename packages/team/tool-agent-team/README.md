@@ -62,7 +62,7 @@ Select a particular output with `"producer":"task-1"` or `"version":1` on a read
 
 With `team_task_update`, `edit` replaces a list, omission preserves it and `[]` clears it. A Worker waits automatically for contested access and gives up its execution slot. Set `wait_for_resources: false` for an immediate conflict when negotiating. Use `yield` with revised declarations and handoff `output` to give up the entire assignment.
 
-Local `read`, `read_image`, `write`, `edit`, `apply_patch` and `str_replace_editor` acquire missing paths before accessing content. A patch requests every path together. `glob`, `grep` and directory views release extra reads at the end of the call. Search a narrow path to keep unrelated writers running. Check the updated grant or `team_task_get` for the latest revision. An unassigned Lead can inspect paths without active writers. Claim a task before making changes.
+At startup, Team guidance asks agents to request new inputs and outputs before accessing them directly or through commands. File tools and searches never expand grants or suspend a Worker. After a local `write`, `edit`, `apply_patch` or `str_replace_editor` change, the plugin reports confirmed mutations without changing the task revision. A single active assignment receives even undeclared outputs. With several assignments, only a unique matching write declaration identifies the producer.
 
 The `team:grant` runtime context gives a scheduled worker its own `task_id`, `expected_revision`, `reads` and `writes` for the first active revision. It is absent during dispatch, after edits or completion and when the task carries a handoff. Use `team_task_get` if the grant is absent or stale. Task updates always check the revision.
 
@@ -106,7 +106,7 @@ The adapter is built on four commitments:
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry, removed-key rejection, Team policy and per-Agent Team tools |
-| [`src/file-access.ts`](src/file-access.ts) | Resolve workspace targets, acquire grants and report committed file mutations |
+| [`src/file-products.ts`](src/file-products.ts) | Report confirmed local file mutations after execution |
 
 ### Policy and tools
 
@@ -144,7 +144,9 @@ Every Team member's system prompt carries one `team:policy` section; the Lead an
 ##### Team policy
 
 ```markdown
-Agent Teams is available in this session. Default to parallel execution. Honor the user's scope, limits and requests for extra caution.
+Agent Teams is available in this session. Default to parallel execution. Many agents can work in this workspace at once. Honor the user's scope, limits and requests for extra caution.
+
+Use declared resources immediately. Before you or a program you run reads or writes any other workspace path, request it with team_task_update (action edit, task_id, expected_revision). Include search roots, script inputs and generated files. Send each changed reads or writes list in full, keeping paths still in use. Omit unchanged lists. Wait for the edit to succeed before using new paths. Use the returned revision for your next update.
 
 Anyone can publish work immediately with team_task_create. Split by deliverable. Issue one call per distinct task in the same response. Keep briefs short. Include acceptance criteria and applicable user constraints on tools, scope and paths. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
 
@@ -154,7 +156,7 @@ As Lead, when outputs and paths are clear, publish tasks in your first response.
 
 For a major plan change, pause dispatch with team_schedule_pause if affected tasks could start. Keep running owners in control of their access. Use team_task_update to redirect explicit dependencies and delete obsolete pending tasks. Publish replacements. Preview pending read/write changes together with team_graph_plan, then apply with current revisions and resume with team_schedule_resume and the revised plan. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
 
-Workers use the matching Team grant directly. If missing or stale, get the current assignment with team_task_get. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Local file tools request extra paths automatically and wait for access. Declare script inputs and outputs before running commands. Drop reads after last use. Publish stable outputs before releasing writes. Use the latest task revision after grant changes. Negotiate explicit conflicts via send_message before escalating. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
+Workers use the matching Team grant directly. If missing or stale, get the current assignment with team_task_get. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Drop reads after last use. Publish stable outputs before releasing writes. A contested edit waits for access by default. To negotiate instead, set wait_for_resources to false and use send_message before escalating. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.
 ```
 
 #### Token effect

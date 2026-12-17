@@ -9,7 +9,7 @@ import { defineTool, ToolArgsError, ToolContextUnavailableError } from '@deepsee
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import type { InferValue, ParameterSchemaSpec, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { registerFileAccess } from './file-access.ts'
+import { registerFileProducts } from './file-products.ts'
 
 /** Cordis plugin name. */
 export const name = 'tool-agent-team'
@@ -26,7 +26,9 @@ export const Config: z<Config> = z.object({})
 const REMOVED_CONFIG_KEYS = ['interrupt', 'freshProvider', 'forkProvider'] as const
 
 /** Model-facing collaboration guidance shared by Lead and teammates. */
-const TEAM_POLICY = `Agent Teams is available in this session. Default to parallel execution. Honor the user's scope, limits and requests for extra caution.
+const TEAM_POLICY = `Agent Teams is available in this session. Default to parallel execution. Many agents can work in this workspace at once. Honor the user's scope, limits and requests for extra caution.
+
+Use declared resources immediately. Before you or a program you run reads or writes any other workspace path, request it with team_task_update (action edit, task_id, expected_revision). Include search roots, script inputs and generated files. Send each changed reads or writes list in full, keeping paths still in use. Omit unchanged lists. Wait for the edit to succeed before using new paths. Use the returned revision for your next update.
 
 Anyone can publish work immediately with team_task_create. Split by deliverable. Issue one call per distinct task in the same response. Keep briefs short. Include acceptance criteria and applicable user constraints on tools, scope and paths. Do not wait for approval, free slots or another task to finish before publishing in-scope work. Publish known producers before consumers, including work across milestones.
 
@@ -36,7 +38,7 @@ As Lead, when outputs and paths are clear, publish tasks in your first response.
 
 For a major plan change, pause dispatch with team_schedule_pause if affected tasks could start. Keep running owners in control of their access. Use team_task_update to redirect explicit dependencies and delete obsolete pending tasks. Publish replacements. Preview pending read/write changes together with team_graph_plan, then apply with current revisions and resume with team_schedule_resume and the revised plan. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
 
-Workers use the matching Team grant directly. If missing or stale, get the current assignment with team_task_get. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Local file tools request extra paths automatically and wait for access. Declare script inputs and outputs before running commands. Drop reads after last use. Publish stable outputs before releasing writes. Use the latest task revision after grant changes. Negotiate explicit conflicts via send_message before escalating. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.`
+Workers use the matching Team grant directly. If missing or stale, get the current assignment with team_task_get. Batch independent reads. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Continue your own work. Drop reads after last use. Publish stable outputs before releasing writes. A contested edit waits for access by default. To negotiate instead, set wait_for_resources to false and use send_message before escalating. Stop work on requeued tasks. Complete on the board with output and the latest revision. Message the Lead only for decisions.`
 
 const RESOURCE = {
   type: 'object', additionalProperties: false,
@@ -235,7 +237,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       return false
     }
   }
-  registerFileAccess(ctx, enabled)
+  registerFileProducts(ctx, enabled)
   const tools = new AgentToolRegistry()
   const sync = (agent: Agent): void => { tools.set(agent, enabled(agent)
     ? ctx.subagents.rootOf(agent) === agent ? [...TEAM_TOOL_NAMES, 'team_schedule_wait', ...CONTROLS.map(op => 'team_schedule_' + op)] : TEAM_TOOL_NAMES

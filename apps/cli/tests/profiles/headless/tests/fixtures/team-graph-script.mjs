@@ -114,6 +114,11 @@ export class SuspendedReadScript extends TeamScript {
     if (task_id === 'task-1') {
       assert.deepEqual(initial.reads ?? [], [])
       yield create('Generate the number', [], [this.input], task_id)
+      const edit = JSON.parse(yield call('team_task_update', {
+        action: 'edit', task_id, expected_revision: initial.revision, reads: [this.input],
+      }))
+      assert.deepEqual(edit.reads, [this.input])
+      assert.equal(edit.revision, initial.revision + 1)
       const value = number(yield read(this.input))
       yield write(this.output, 'result = ' + (2 * value) + '\n')
     } else {
@@ -136,14 +141,16 @@ export class VersionedReadScript extends TeamScript {
   receipt = file('observed.txt')
   readers = new Set()
   bothRead = this.gate()
+  observed = this.gate()
 
   async * lead() {
+    yield write(this.receipt, 'unassigned = 0\n')
     const first = JSON.parse(yield create('Initialize counter', [], [this.counter]))
     const fromFirst = { ...this.counter, producer: first.id }
     const v1 = { ...this.counter, version: 1 }
     yield create('Increment counter', [v1], [this.counter])
     yield create('Read the initial producer', [fromFirst], [])
-    yield create('Read version one', [v1], [])
+    yield create('Read version one and hold the receipt path', [v1], [this.receipt])
     yield create('Read the latest counter', [this.counter], [])
     yield call('team_schedule_start', { goal: 'Read the original and incremented counter values' })
     const review = decisionAt(yield call('team_schedule_wait'), 1)
@@ -160,7 +167,7 @@ export class VersionedReadScript extends TeamScript {
 
   async * worker(task_id) {
     const lookup = call('team_task_get', { task_id })
-    let { revision } = JSON.parse(yield lookup)
+    const { revision } = JSON.parse(yield lookup)
     let value = 7
     if (task_id === 'task-1') {
       yield write(this.counter, 'counter = 7\n')
@@ -175,18 +182,23 @@ export class VersionedReadScript extends TeamScript {
         if (this.readers.size === 2) this.bothRead.resolve()
         await until(this.bothRead, 'both readers of the original counter')
         if (task_id === 'task-3') {
+          // Deliberately skip the suggested edit while another worker holds the path.
+          assert.equal(number(yield read(this.receipt)), 0)
           yield write(this.receipt, 'observed = ' + value + '\n')
-          const expanded = JSON.parse(yield lookup)
-          assert.ok(expanded.revision > revision)
-          assert.deepEqual(expanded.writes, [this.receipt])
-          revision = expanded.revision
+          const latest = JSON.parse(yield lookup)
+          assert.equal(latest.revision, revision)
+          assert.deepEqual(latest.writes ?? [], [])
+          assert.deepEqual(latest.reads, [{ ...this.counter, producer: 'task-1' }])
+          this.observed.resolve()
+        } else {
+          await until(this.observed, 'unrequested file operations')
         }
       } else if (task_id === 'task-5') {
         assert.match(yield call('glob', { pattern: '*.txt' }), /observed\.txt/u)
         assert.match(yield call('grep', { path: this.receipt.path, pattern: 'observed' }), /observed = 7/u)
-        const restored = JSON.parse(yield lookup)
-        assert.deepEqual(restored.reads, [this.counter])
-        revision = restored.revision
+        const latest = JSON.parse(yield lookup)
+        assert.deepEqual(latest.reads, [this.counter])
+        assert.equal(latest.revision, revision)
       }
     }
     yield call('team_task_update', { task_id, action: 'complete', expected_revision: revision, output: String(value) })
@@ -222,21 +234,25 @@ export class SuspendedPatchScript extends TeamScript {
       await until(this.checked, 'inspection of the pending patch')
     } else if (task_id === 'task-2') {
       yield create('Observe the pending change', [], [], task_id)
+      const request = writes => call('team_task_update', { action: 'edit', task_id, expected_revision: revision, writes })
+      const grant = JSON.parse(yield request([this.free, this.held]))
+      assert.deepEqual(grant.writes, [this.free, this.held])
+      revision = grant.revision
       yield call('apply_patch', { input: [
         '*** Begin Patch', '*** Add File: free.txt', '+temporary', '*** Add File: held.txt', '+initial', '*** End Patch',
       ].join('\n') })
+      revision = JSON.parse(yield request([this.free, this.held, file('final.txt')])).revision
       yield call('apply_patch', { input: [
         '*** Begin Patch', '*** Delete File: free.txt', '*** Update File: held.txt', '*** Move to: final.txt',
         '@@', '-initial', '+published', '*** End Patch',
       ].join('\n') })
-      revision = JSON.parse(yield lookup).revision
     } else {
       assert.equal(task_id, 'task-3')
       const waiting = JSON.parse(yield call('team_task_get', { task_id: 'task-2' }))
       assert.equal(waiting.suspended, true)
       assert.deepEqual(waiting.writes ?? [], [])
       assert.deepEqual(waiting.requestedAccess.writes, [this.free, this.held])
-      // Check the actual test directory without acquiring a grant that would change the graph.
+      // The worker has requested both outputs and has not started the patch.
       assert.deepEqual((await readdir(process.cwd())).filter(name => name.endsWith('.txt')), [])
       this.checked.resolve()
     }

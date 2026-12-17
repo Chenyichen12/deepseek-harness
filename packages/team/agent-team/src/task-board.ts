@@ -33,17 +33,7 @@ import { projectTaskView, explicitPrerequisitesMet } from './task-view.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { access, holds } from './resources.ts'
 import { requiredText } from './validation.ts'
-
-/** Normalize declarations for the host workspace, folding path aliases before indexing.
- * @param input - requested reads and writes.
- * @returns detached canonical declarations.
- */
-export function declarationsForWorkspace(input: Parameters<typeof access>[0]): ReturnType<typeof access> {
-  const result = access(input)
-  if (process.platform !== 'win32') return result
-  for (const value of [...result.reads, ...result.writes]) value.path = value.path.toLowerCase()
-  return access(result)
-}
+import { declarationsForWorkspace, workspaceResource } from './workspace.ts'
 
 function replaceAccess(current: TeamTaskSnapshot, request: TeamGraphChange & { writeScopes?: readonly string[] }) {
   const grant = declarationsForWorkspace({
@@ -162,8 +152,7 @@ export class TeamTaskBoard {
    */
   graph(root: Agent, query: TeamGraphQuery, threshold: number, reviews?: ResourceHoldTracker): TeamGraphView {
     const graph = new TaskResourceGraph(this.state(root), threshold)
-    const resource = query.resource && declarationsForWorkspace({ reads: [query.resource.path === '.'
-      ? { ...query.resource, version: 'current' } : query.resource] }).reads[0]
+    const resource = query.resource && workspaceResource(query.resource)
     const pressure = reviews?.inspect(graph.index, Math.floor(performance.now()), resource)
     return graph.inspect(resource ? { ...query, resource } : query, pressure)
   }
@@ -232,14 +221,14 @@ export class TeamTaskBoard {
    * @param root - live subagent tree root owning the board.
    * @param request - task identity, expected revision, action, and action fields.
    * @param signal - cancellation before append; omitted means no cancellation.
-   * @returns the committed next task revision, or the unchanged wait on escalation.
+   * @returns the updated task, the unchanged task on escalation or a suspended edit for retry.
    */
   async update(
     caller: Agent,
     root: Agent,
     request: UpdateTeamTaskRequest,
     signal?: AbortSignal,
-  ): Promise<TeamTaskView> {
+  ): Promise<TeamTaskView | 'suspended'> {
     return this.journal.transact(root.id, async () => {
       signal?.throwIfAborted()
       const state = this.state(root)
@@ -252,7 +241,6 @@ export class TeamTaskBoard {
         )
       }
       if (current.status === 'deleted') throw new TeamError(`team task "${current.id}" is deleted`, 'TEAM_TASK_DELETED')
-      this.journal.assertIdle(root, current.id)
       if (current.status === 'dispatching' && !(caller === root && request.action === 'release' && current.ownerId &&
         state.schedule?.status === 'paused' && !this.ctx.agents.get(current.ownerId))) {
         throw new TeamError('Wait for dispatch to settle before changing this task', 'TEAM_TASK_BLOCKED')
@@ -262,7 +250,7 @@ export class TeamTaskBoard {
       const suspended = state.waits?.some(wait => wait.taskId === current.id && wait.suspended)
       const handoff = lead && !owner && suspended && request.action === 'release'
       if (suspended && !handoff && !(owner && request.waitForResources)) {
-        throw new TeamError('Wait for automatic access or have the Lead release the suspended assignment.', 'TEAM_TASK_BLOCKED')
+        throw new TeamError('Wait for the pending edit or have the Lead release the suspended assignment.', 'TEAM_TASK_BLOCKED')
       }
       const authorizeOwner = (): void => {
         if (!lead && !owner) throw new TeamError('task mutation requires its owner or Team Lead', 'TEAM_TASK_UNAUTHORIZED')
@@ -428,6 +416,7 @@ export class TeamTaskBoard {
           const latest = this.journal.state(root)
           const changed = new DependencyIndex(latest.tasks, latest.waits, latest.products)
           this.notifyWaitCycles(root, latest, changed)
+          if (request.waitForResources) return 'suspended'
         }
         if (blocked.length) {
           const planned = blocked.some(b => !holds(graph.task(b.taskId)))

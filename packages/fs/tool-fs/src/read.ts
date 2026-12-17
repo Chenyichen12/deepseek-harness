@@ -68,9 +68,7 @@ async function loadReadChunks(
   filePath: string,
   streamMinSize: number,
 ): Promise<{ target: FsTarget; info: FsInfo; chunks: AsyncIterable<string> | readonly string[] }> {
-  // A compound read fetches content while resolving the path. Local listeners need the target first.
-  if (files.fs.readRegular !== undefined &&
-    (exec.host !== undefined || ctx.events.dispatch('serial', ['fs/before-access']).length === 0)) {
+  if (files.fs.readRegular !== undefined) {
     const result = await files.fs.readRegular(filePath, { ...files.resolveOptions, streamMinSize })
     const info = requireRegularReadTarget(ctx, result.target, result.status === 'absent' ? undefined : result.info, exec)
     const chunks = result.status === 'file' ? [result.content] : await files.fs.streamText(result.target, exec.signal)
