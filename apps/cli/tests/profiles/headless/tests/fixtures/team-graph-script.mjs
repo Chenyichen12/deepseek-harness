@@ -231,8 +231,13 @@ export class ReplanScript extends TeamScript {
     return 'TEAM_REPLAN_OK'
   }
 
-  async * worker(task_id) {
-    const { revision } = JSON.parse(yield call('team_task_get', { task_id }))
+  async * worker(task_id, { messages }) {
+    const context = messages.findLast(message => message.source?.kind === 'runtime-context')
+    const line = context?.content.flatMap(block => block.text?.split('\n') ?? []).find(text => text.startsWith('Team grant '))
+    const grant = line && JSON.parse(line.slice('Team grant '.length))
+    const revision = grant?.task_id === task_id
+      ? grant.expected_revision
+      : JSON.parse(yield call('team_task_get', { task_id })).revision
     if (task_id === 'task-2') {
       const sum = number(yield read(left)) + number(yield read(right))
       yield write(index, 'export const sum = ' + sum + '\n')

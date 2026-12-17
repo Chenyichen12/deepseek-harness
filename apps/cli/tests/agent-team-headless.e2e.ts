@@ -198,6 +198,32 @@ describe('dsh run with Agent Teams enabled', () => {
       const tasks = root.flatMap((e, pos) => e.type === 'team/task'
         ? [{ pos, ...(e.data as { task: TeamTaskSnapshot }).task }] : [])
       expect(tasks.every(t => !t.blockedBy.length)).toBe(true)
+      const running = tasks.filter(task => task.status === 'in_progress')
+      let lookups = 0
+      for (const task of running) {
+        const worker = parsed.find(log => log[0]?.id === task.ownerId)!
+        const lookup = worker.some((e) => {
+          if (e.type !== 'tool/call') return false
+          const call = e.data as { name: string; arguments: string }
+          return call.name === 'team_task_get' && (JSON.parse(call.arguments) as { task_id: string }).task_id === task.id
+        })
+        if (lookup) {
+          lookups++
+          continue
+        }
+        const contexts = worker.flatMap((e) => {
+          if (e.type !== 'user/message') return []
+          const message = e.data as { source?: { kind: string }; content: Array<{ text?: string }> }
+          return message.source?.kind === 'runtime-context' ? message.content.map(block => block.text) : []
+        })
+        const prefix = 'Team grant '
+        const delivered = contexts.join('\n').split('\n').filter(line => line.startsWith(prefix))
+          .map(line => JSON.parse(line.slice(prefix.length)) as object)
+        expect(delivered).toContainEqual({
+          task_id: task.id, expected_revision: task.revision, reads: task.reads, writes: task.writes,
+        })
+      }
+      if (measureHandoffs) console.log('TEAM_GRANT_METRICS ' + JSON.stringify({ grants: running.length - lookups, lookups }))
       const transition = (id: string, status: TeamTaskSnapshot['status']) => tasks.find(t => t.id === id && t.status === status)!
       const producer = transition('task-1', 'in_progress')
       for (const id of ['task-4', 'task-5']) {
