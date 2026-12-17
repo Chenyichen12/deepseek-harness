@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TeamProjection, TeamTaskId, TeamTaskView as TeamTask } from '@deepseek-ai/dsh-agent-team/client'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
@@ -125,6 +125,37 @@ describe('TeamTaskContent', () => {
     expect(teamActivities(next, t)[0]?.details?.statusText).toBe(zh.blocked)
   })
 
+  it('distinguishes grants, requested inputs and unavailable versions as a resource request changes', () => {
+    const file = { kind: 'path', type: 'file', path: 'src/input.ts' } as const
+    const held = { ...file, path: 'src/held.ts' }
+    const task: TeamTask = {
+      ...baseTask, suspended: true, reads: [{ ...held, version: 0 }], requestedAccess: {
+        reads: [{ ...file, producer: TASK_2 }], writes: [{ ...file, path: 'src/result.ts' }],
+      },
+    }
+    const board = { enabled: true, tasks: [task] }
+    const view = render(<TeamTaskContent {...{ itemId: TASK_1, useProjection: useProjectionOf(board), t } as TeamTaskContentProps} />)
+    expect(teamActivities(board, t)[0]).toMatchObject({ status: 'waiting', details: { statusText: zh.suspended } })
+    expect(screen.getByText(zh.suspended)).toBeDefined()
+    const request = within(screen.getByText(zh.requestedAccess).parentElement!)
+    expect(request.getByText(zh.reads).parentElement?.textContent).toBe('读取 src/input.ts · 来自 task-2')
+    expect(request.getByText(zh.writes).parentElement?.textContent).toBe('写入 src/result.ts')
+    expect(screen.getAllByText(zh.reads)[0]?.parentElement?.textContent).toBe('读取 src/held.ts · v0')
+
+    const next: TeamProjection = { enabled: true, tasks: [{
+      ...baseTask, status: 'pending', reads: [{ ...file, version: 1 }], versionIssues: [{
+        resource: 'path:src/input.ts' as NonNullable<TeamTask['versionIssues']>[number]['resource'],
+        version: 3, reason: 'superseded', lastWriterTaskId: TASK_2,
+      }],
+    }] }
+    view.rerender(<TeamTaskContent {...{ itemId: TASK_1, useProjection: useProjectionOf(next), t } as TeamTaskContentProps} />)
+    expect(screen.queryByText(zh.requestedAccess)).toBeNull()
+    expect(screen.queryByText(zh.suspended)).toBeNull()
+    expect(teamActivities(next, t)[0]).toMatchObject({ status: 'attention', details: { statusText: zh.versionIssues } })
+    expect(screen.getByText(zh.reads).parentElement?.textContent).toBe('读取 src/input.ts · v1')
+    expect(screen.getByText(zh.superseded).parentElement?.textContent).toContain('当前 v3 · 最近写入任务 task-2')
+  })
+
   it('renders description before owner, omits empty description, falls back to ownerId or unowned, and returns null when absent', () => {
     const { ownerName: _ownerName, ...withoutName } = baseTask
     const { ownerId: _ownerId, ...unowned } = withoutName
@@ -204,7 +235,7 @@ describe('Resource overview', () => {
       ],
       resources: [{
         id: 'path:src/base.ts' as NonNullable<TeamProjection['resources']>[number]['id'], resource,
-        readers: [], writers: [], waitingReaders: [TASK_2], waitingWriters: [],
+        version: 0, readers: [], writers: [], waitingReaders: [TASK_2], waitingWriters: [],
       }],
     }
     const translate = makeTranslate(en) as TeamTaskContentProps['t']
@@ -217,9 +248,51 @@ describe('Resource overview', () => {
     const jump = screen.getByRole('button', { name: resource.path })
     expect(jump.parentElement?.textContent).toContain(en.readsCurrent)
     fireEvent.click(jump)
-    expect(document.activeElement?.textContent).toContain('src/base.ts · Reads 0 · Writes 0')
+    expect(document.activeElement?.textContent).toContain('src/base.ts · Reads 0 · Writes 0 · v0')
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'conflicts' } })
     expect(screen.queryByText(/Inspect changes/)).toBeNull()
+  })
+
+  it('links a version request to the resource and keeps previous writers visible after release or deletion', () => {
+    const resource = { kind: 'path', type: 'file', path: 'src/data.json' } as const
+    const id = 'path:src/data.json' as NonNullable<TeamProjection['resources']>[number]['id']
+    const consumer = 'task-3' as TeamTaskId
+    const team: TeamProjection = {
+      enabled: true, tasks: [
+        { ...baseTask, status: 'completed', products: [{ resource, version: 1 }] },
+        { ...baseTask, id: TASK_2, subject: 'Remove file', status: 'completed', products: [{ resource, version: 2, deleted: true }] },
+        { ...baseTask, id: consumer, subject: 'Read input', suspended: true,
+          requestedAccess: { reads: [{ ...resource, version: 2 }], writes: [] } },
+        { ...baseTask, id: 'task-4' as TeamTaskId, subject: 'Missing input', status: 'pending',
+          versionIssues: [{ resource: id, version: 2, reason: 'deleted' }] },
+      ],
+      resources: [{
+        id, resource, version: 2, deleted: true, lastWriterTaskId: TASK_2, previousWriterTaskId: TASK_1,
+        readers: [], writers: [], waitingReaders: [consumer], waitingWriters: [],
+      }],
+    }
+    const translate = makeTranslate(en) as TeamTaskContentProps['t']
+    const itemId = resourceActivities(team, translate)[0]!.id
+    render(<TeamTaskContent {...{ itemId, useProjection: useProjectionOf(team), t: translate } as TeamTaskContentProps} />)
+    const filter = screen.getByRole('combobox')
+    fireEvent.change(filter, { target: { value: 'suspended' } })
+    expect(screen.queryByText(/Remove file/)).toBeNull()
+    fireEvent.click(screen.getByText(/Read input · Waiting for access/))
+    fireEvent.click(screen.getByRole('button', { name: resource.path }))
+    expect(document.activeElement?.textContent).toContain('src/data.json · Reads 0 · Writes 0 · v2 · Deleted')
+    expect(screen.getByText('Last writer task-2')).toBeDefined()
+    expect(screen.getByText('Previous writer task-1')).toBeDefined()
+    fireEvent.change(filter, { target: { value: 'versionIssues' } })
+    expect(screen.queryByText(/Read input/)).toBeNull()
+    fireEvent.click(screen.getByText(/Missing input · Version unavailable/))
+    expect(screen.getByText(en.deleted).parentElement?.textContent).toBe('Deleted src/data.json · Current v2')
+    fireEvent.click(screen.getByRole('button', { name: en.tasks }))
+    expect(screen.getByText(/Implement runtime/)).toBeDefined()
+    const removal = screen.getByText(/Remove file/)
+    fireEvent.click(removal)
+    const details = within(removal.parentElement!)
+    fireEvent.click(details.getByText('Versions written 1'))
+    expect(details.getByRole('button', { name: resource.path }).parentElement?.textContent).toContain('v2 · Deleted')
   })
 
   it('shows occupancy, task sources and holder filters in the shared panel', () => {
@@ -238,7 +311,7 @@ describe('Resource overview', () => {
       resources: [{
         id: 'path:src' as NonNullable<TeamProjection['resources']>[number]['id'],
         resource: { kind: 'path', type: 'directory', path: 'src' },
-        readers: [TASK_1], writers: [], waitingReaders: [], waitingWriters: [TASK_2],
+        version: 0, readers: [TASK_1], writers: [], waitingReaders: [], waitingWriters: [TASK_2],
       }],
     }
     const itemId = resourceActivities(team, t)[0]!.id
