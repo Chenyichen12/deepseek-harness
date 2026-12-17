@@ -60,7 +60,7 @@ kind: "package-reference"
 
 使用 `team_task_update` 的 `edit` 操作替换列表，省略列表保留原值，传入 `[]` 清空。等修改成功后再访问新资源。如果必须等待尚未执行的生产任务，安全停工后使用 `yield`，提供修改后的列表和 `output` 交接说明，释放当前占用并重新排队。
 
-自动调度期间，Lead 单独调用 `team_schedule_wait`。每次按先进先出顺序取出一个事件，`event.sequence` 记录入队顺序。[Team 服务](../agent-team/README.zh.md) 根据 `event.kind` 选择策略。Lead 参考 `strategy.action` 和 `strategy.tools` 处理完当前事件后再等待。用户输入或成员私信会让等待返回 `inputPending: true`，队列中的事件保持不变。Lead 收到 `schedule_review` 并核对产出后，才能用返回的 `revision` 调用 `team_schedule_finish`。
+启动调度或处理完事件、消息后，如果调度仍在运行且没有需要立即处理的事项，Lead 单独调用 `team_schedule_wait`。[Team 服务](../agent-team/README.zh.md) 每次交付一个事件及其 `event.kind` 对应的策略。没有可交付的事件时，调用会挂起。Lead 参考 `strategy.action` 和 `strategy.tools` 处理完当前事件后再等待。用户输入或成员私信会让等待返回 `inputPending: true`，队列中的事件保持不变。Lead 收到 `schedule_review` 并核对产出后，才能用返回的 `revision` 调用 `team_schedule_finish`。
 
 发生 `resource_hold_review` 事件时，`team_graph` 显示谁在占用资源以及可解除阻塞的任务数（`unlocks`）。任务可选的 `hold` 字段标出优先级最高的一项资源。`heldMs` 表示占用时长，`waiting` 统计当前不同的等待任务数，`oldestWaitMs` 表示最长的持续等待时长，`waiterMs` 表示这些任务的等待时长总和。`reviewed` 表示调度器已将该事件加入队列。
 
@@ -137,7 +137,7 @@ Agent Teams is available in this session.
 
 Anyone may create tasks. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers share access. The graph orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
 
-The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. While work runs, call team_schedule_wait alone. Do not poll workers or the board. Handle one event at a time in queue order. Use event.kind and the returned strategy.action and strategy.tools to decide what to do. Check the current graph before changing it and preview alternatives with team_graph_plan. Never revoke a worker's active access. Let unrelated workers continue. Finish handling the event before waiting again. Address incoming messages when inputPending is true. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
+The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. Check the current graph before changing it and preview alternatives with team_graph_plan. Never revoke a worker's active access. Let unrelated workers continue. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
 
 Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. After last use, edit to release finished scopes. Publish stable outputs before releasing writes so others can safely consume them. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.
 ```

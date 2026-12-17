@@ -279,10 +279,15 @@ describe('dsh-tool-team', () => {
     expect(leadPrompt).toContain('Do not poll workers or the board')
     expect(leadPrompt).toContain('Publish independent discoveries early')
     expect(leadPrompt).toContain('even at the delegation depth limit')
-    expect(leadPrompt).toContain('call team_schedule_wait alone')
+    expect(leadPrompt).toContain('When dispatch is active and you have no action to take, call team_schedule_wait alone')
     expect(leadPrompt).toContain('team_graph_plan')
-    expect(leadPrompt).toContain('Handle one event at a time in queue order')
-    expect(leadPrompt).toContain('strategy.action and strategy.tools')
+    expect(leadPrompt).toContain('If inputPending is true, address incoming messages')
+    expect(leadPrompt).toContain('use event.kind, strategy.action and strategy.tools to handle the current event')
+    const wait = leadAssembly.tools.find(tool => tool.name === 'team_schedule_wait')
+    expect(wait?.description).toContain('wait for a Team event and its strategy')
+    for (const guidance of [leadPrompt, wait?.description]) {
+      expect(guidance).not.toMatch(/\bFIFO\b|queue order|oldest queued|event\.sequence/iu)
+    }
     expect(leadPrompt).toContain('after receiving schedule_review and verifying outputs')
     expect(leadPrompt).toContain('Publish stable outputs before releasing writes')
     expect(renderContextSnapshot(leadAssembly)).toContain(leadIdentity(lead))

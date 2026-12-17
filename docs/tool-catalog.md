@@ -3053,7 +3053,7 @@ Source: [`packages/team/tool-agent-team/src/index.ts`](../packages/team/tool-age
 
 ### `team_schedule_wait`
 
-Lead only. Call alone to wait for the oldest queued event and its strategy. Handle one event before waiting again. Direct messages and user input interrupt the wait without consuming an event.
+Lead only. Call alone to wait for a Team event and its strategy. User input or a direct message interrupts the wait with inputPending=true.
 
 ```json
 {

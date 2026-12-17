@@ -29,7 +29,7 @@ const TEAM_POLICY = `Agent Teams is available in this session.
 
 Anyone may create tasks. Declare reads and writes as narrow workspace-relative files or directories. Use [] for none. Readers share access. The graph orders producers before consumers and serializes overlapping writes. Reserve blocked_by for other prerequisites.
 
-The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. While work runs, call team_schedule_wait alone. Do not poll workers or the board. Handle one event at a time in queue order. Use event.kind and the returned strategy.action and strategy.tools to decide what to do. Check the current graph before changing it and preview alternatives with team_graph_plan. Never revoke a worker's active access. Let unrelated workers continue. Finish handling the event before waiting again. Address incoming messages when inputPending is true. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
+The Lead publishes independent tasks across milestones. Start once with team_schedule_start, goal and a short plan. When dispatch is active and you have no action to take, call team_schedule_wait alone. Do not poll workers or the board. If inputPending is true, address incoming messages. Otherwise use event.kind, strategy.action and strategy.tools to handle the current event. Check the current graph before changing it and preview alternatives with team_graph_plan. Never revoke a worker's active access. Let unrelated workers continue. Only call team_schedule_finish after receiving schedule_review and verifying outputs.
 
 Workers read assignments with team_task_get. Publish independent discoveries early with team_task_create and parent_task_id, even at the delegation depth limit. Use team_task_update with edit to replace changed lists, omit unchanged ones and use [] to clear. Wait for success before new access. After last use, edit to release finished scopes. Publish stable outputs before releasing writes so others can safely consume them. Negotiate conflicts via send_message before escalating. For cycles or pending producers, stop safely and yield with revised declarations and handoff output. Stop work on requeued tasks. Complete with output and the latest revision. Message the Lead only for decisions.`
 
@@ -417,7 +417,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   })), 'tool-agent-team.team_task_update')
   ctx.effect(() => tools.register(defineTool({
     name: 'team_schedule_wait', host: 'independent',
-    description: 'Lead only. Call alone to wait for the oldest queued event and its strategy. Handle one event before waiting again. Direct messages and user input interrupt the wait without consuming an event.',
+    description: 'Lead only. Call alone to wait for a Team event and its strategy. User input or a direct message interrupts the wait with inputPending=true.',
     parameters: {},
     output: jsonOutput(WAIT_RESULT),
     async execute(_args, exec) {
