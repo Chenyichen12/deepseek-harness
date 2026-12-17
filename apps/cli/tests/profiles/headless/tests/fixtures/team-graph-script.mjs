@@ -1,5 +1,6 @@
 /** Scripted model turns over the profile's real Team, scheduling and filesystem tools. */
 import assert from 'node:assert/strict'
+import { readdir } from 'node:fs/promises'
 import { setTimeout as compute } from 'node:timers/promises'
 
 const file = path => ({ kind: 'path', type: 'file', path })
@@ -95,6 +96,155 @@ class TeamScript {
   }
 }
 
+/** The only slot must pass from a blocked reader to its newly discovered producer and back. */
+export class SuspendedReadScript extends TeamScript {
+  input = file('input.txt')
+  output = file('output.txt')
+
+  async * lead() {
+    yield create('Double the generated number', [], [this.output])
+    yield call('team_schedule_start', { goal: 'Publish the doubled value in output.txt' })
+    yield finish(decisionAt(yield call('team_schedule_wait'), 1))
+    return 'TEAM_SUSPENDED_READ_OK'
+  }
+
+  * worker(task_id) {
+    const lookup = call('team_task_get', { task_id })
+    const initial = JSON.parse(yield lookup)
+    if (task_id === 'task-1') {
+      assert.deepEqual(initial.reads ?? [], [])
+      yield create('Generate the number', [], [this.input], task_id)
+      const value = number(yield read(this.input))
+      yield write(this.output, 'result = ' + (2 * value) + '\n')
+    } else {
+      assert.equal(task_id, 'task-2')
+      yield write(this.input, 'seed = 21\n')
+    }
+    const latest = JSON.parse(yield lookup)
+    if (task_id === 'task-1') {
+      assert.ok(latest.revision > initial.revision)
+      assert.ok(latest.reads.some(read => read.path === this.input.path))
+    }
+    yield call('team_task_update', { task_id, action: 'complete', expected_revision: latest.revision })
+    return 'Done'
+  }
+}
+
+/** Both readers must consume the first file before the second writer replaces it in place. */
+export class VersionedReadScript extends TeamScript {
+  counter = file('counter.txt')
+  receipt = file('observed.txt')
+  readers = new Set()
+  bothRead = this.gate()
+
+  async * lead() {
+    const first = JSON.parse(yield create('Initialize counter', [], [this.counter]))
+    const fromFirst = { ...this.counter, producer: first.id }
+    const v1 = { ...this.counter, version: 1 }
+    yield create('Increment counter', [v1], [this.counter])
+    yield create('Read the initial producer', [fromFirst], [])
+    yield create('Read version one', [v1], [])
+    yield create('Read the latest counter', [this.counter], [])
+    yield call('team_schedule_start', { goal: 'Read the original and incremented counter values' })
+    const review = decisionAt(yield call('team_schedule_wait'), 1)
+    const head = JSON.parse(yield call('team_resource_get', { id: 'path:counter.txt' }))
+    assert.equal(head.version, 2)
+    assert.equal(head.lastWriterTaskId, 'task-2')
+    assert.equal(head.previousWriterTaskId, first.id)
+    const receipt = JSON.parse(yield call('team_resource_get', { id: 'path:observed.txt' }))
+    assert.equal(receipt.version, 1)
+    assert.equal(receipt.lastWriterTaskId, 'task-3')
+    yield finish(review)
+    return 'TEAM_VERSIONED_READS_OK'
+  }
+
+  async * worker(task_id) {
+    const lookup = call('team_task_get', { task_id })
+    let { revision } = JSON.parse(yield lookup)
+    let value = 7
+    if (task_id === 'task-1') {
+      yield write(this.counter, 'counter = 7\n')
+    } else {
+      value = number(yield read(this.counter))
+      assert.equal(value, task_id === 'task-5' ? 8 : 7)
+      if (task_id === 'task-2') {
+        value++
+        yield write(this.counter, 'counter = ' + value + '\n')
+      } else if (task_id === 'task-3' || task_id === 'task-4') {
+        this.readers.add(task_id)
+        if (this.readers.size === 2) this.bothRead.resolve()
+        await until(this.bothRead, 'both readers of the original counter')
+        if (task_id === 'task-3') {
+          yield write(this.receipt, 'observed = ' + value + '\n')
+          const expanded = JSON.parse(yield lookup)
+          assert.ok(expanded.revision > revision)
+          assert.deepEqual(expanded.writes, [this.receipt])
+          revision = expanded.revision
+        }
+      } else if (task_id === 'task-5') {
+        assert.match(yield call('glob', { pattern: '*.txt' }), /observed\.txt/u)
+        assert.match(yield call('grep', { path: this.receipt.path, pattern: 'observed' }), /observed = 7/u)
+        const restored = JSON.parse(yield lookup)
+        assert.deepEqual(restored.reads, [this.counter])
+        revision = restored.revision
+      }
+    }
+    yield call('team_task_update', { task_id, action: 'complete', expected_revision: revision, output: String(value) })
+    return 'Done'
+  }
+}
+
+/** A witness can only start if a pending two-file patch has released the second slot. */
+export class SuspendedPatchScript extends TeamScript {
+  checked = this.gate()
+  held = file('held.txt')
+  free = file('free.txt')
+
+  async * lead() {
+    yield create('Reserve one destination', [], [this.held])
+    yield create('Publish two files together', [], [])
+    yield call('team_schedule_start', { goal: 'Move the published file to final.txt' })
+    const review = decisionAt(yield call('team_schedule_wait'), 1)
+    for (const path of ['free.txt', 'held.txt']) {
+      const row = JSON.parse(yield call('team_resource_get', { id: 'path:' + path }))
+      assert.equal(row.version, 2)
+      assert.equal(row.deleted, true)
+      assert.equal(row.lastWriterTaskId, 'task-2')
+    }
+    yield finish(review)
+    return 'TEAM_SUSPENDED_PATCH_OK'
+  }
+
+  async * worker(task_id) {
+    const lookup = call('team_task_get', { task_id })
+    let { revision } = JSON.parse(yield lookup)
+    if (task_id === 'task-1') {
+      await until(this.checked, 'inspection of the pending patch')
+    } else if (task_id === 'task-2') {
+      yield create('Observe the pending change', [], [], task_id)
+      yield call('apply_patch', { input: [
+        '*** Begin Patch', '*** Add File: free.txt', '+temporary', '*** Add File: held.txt', '+initial', '*** End Patch',
+      ].join('\n') })
+      yield call('apply_patch', { input: [
+        '*** Begin Patch', '*** Delete File: free.txt', '*** Update File: held.txt', '*** Move to: final.txt',
+        '@@', '-initial', '+published', '*** End Patch',
+      ].join('\n') })
+      revision = JSON.parse(yield lookup).revision
+    } else {
+      assert.equal(task_id, 'task-3')
+      const waiting = JSON.parse(yield call('team_task_get', { task_id: 'task-2' }))
+      assert.equal(waiting.suspended, true)
+      assert.deepEqual(waiting.writes ?? [], [])
+      assert.deepEqual(waiting.requestedAccess.writes, [this.free, this.held])
+      // Check the actual test directory without acquiring a grant that would change the graph.
+      assert.deepEqual((await readdir(process.cwd())).filter(name => name.endsWith('.txt')), [])
+      this.checked.resolve()
+    }
+    yield call('team_task_update', { task_id, action: 'complete', expected_revision: revision, output: 'Done' })
+    return 'Done'
+  }
+}
+
 /** A pair of producers renegotiates overlapping writes while a consumer waits. */
 export class RepositoryScript extends TeamScript {
   lead = lead
@@ -125,7 +275,7 @@ export class RepositoryScript extends TeamScript {
       yield create('Check the sum', [index], [], task_id)
       await this.rightWritten.promise
       const expand = call('team_task_update', {
-        task_id, action: 'edit', expected_revision: revision, reads: [], writes: [left, right],
+        task_id, action: 'edit', expected_revision: revision, reads: [], writes: [left, right], wait_for_resources: false,
       })
       assert.match(yield expand, /conflicts/u)
       const graph = JSON.parse(yield call('team_graph', { resource: right }))
@@ -315,7 +465,9 @@ export class DecisionScript extends TeamScript {
           task_id, action: 'edit', expected_revision: revision, description: 'Identified the input to verify',
         })).revision
       }
-      const request = call('team_task_update', { task_id, action: 'edit', expected_revision: revision, reads: [shared] })
+      const request = call('team_task_update', {
+        task_id, action: 'edit', expected_revision: revision, reads: [shared], wait_for_resources: false,
+      })
       assert.match(yield request, /conflicts/u)
       const report = call('team_task_update', {
         task_id, action: 'escalate', expected_revision: revision, description: 'Access needed by ' + task_id,

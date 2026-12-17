@@ -16,7 +16,12 @@ function records(content: string): Record<string, unknown>[] {
   return content.split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
 }
 
-async function runTeam(cwd: string, prompt: string, hold?: { budgetMs: number; workMs: number; proactive: boolean }) {
+interface TeamRunOptions {
+  hold?: { budgetMs: number; workMs: number; proactive: boolean }
+  maxActiveSubagents?: number
+}
+
+async function runTeam(cwd: string, prompt: string, { hold, maxActiveSubagents }: TeamRunOptions = {}) {
   const home = join(cwd, '.dsh')
   const sessions = join(home, 'sessions')
   const profileDir = join(home, 'profiles', 'headless')
@@ -37,6 +42,11 @@ async function runTeam(cwd: string, prompt: string, hold?: { budgetMs: number; w
   await writeFile(join(profileDir, 'cordis.patch.yml'), [
     '- id: llm-deepseek',
     '  disabled: true',
+    ...(maxActiveSubagents === undefined ? [] : [
+      '- id: subagent',
+      '  config:',
+      `    maxActiveSubagents: ${maxActiveSubagents}`,
+    ]),
     ...(hold === undefined ? [] : [
       '- id: agent-team',
       '  config:',
@@ -166,6 +176,139 @@ function holdMetrics(log: Record<string, unknown>[]) {
 }
 
 describe('dsh run with Agent Teams enabled', () => {
+  it('runs readers pinned by producer and version together before replacing the file for the default reader', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'dsh-team-versioned-reads-'))
+    try {
+      const { stdout, parsed } = await runTeam(cwd, 'TEAM_VERSIONED_READS', { maxActiveSubagents: 2 })
+      expect(stdout).toContain('TEAM_VERSIONED_READS_OK')
+      expect(await readFile(join(cwd, 'counter.txt'), 'utf8')).toBe('counter = 8\n')
+      expect(await readFile(join(cwd, 'observed.txt'), 'utf8')).toBe('observed = 7\n')
+      const root = parsed.find(log => log[0]?.parentSession === undefined)!
+      expect(waitEvents(root)).toMatchObject([{ sequence: 1, kind: 'schedule_review' }])
+      expect(root.some(event => event.type === 'team/resource-wait')).toBe(false)
+      const revisions = root.flatMap((event, pos) => event.type === 'team/task'
+        ? [{ pos, ...(event.data as { task: TeamTaskSnapshot }).task }] : [])
+      expect(revisions.every(task => task.blockedBy.length === 0)).toBe(true)
+      const started = revisions.filter(task => task.status === 'dispatching')
+      expect(started).toHaveLength(5)
+      expect(started[0]!.id).toBe('task-1')
+      expect(started.slice(3).map(task => task.id)).toEqual(['task-2', 'task-5'])
+      const completed = revisions.filter(task => task.status === 'completed')
+      expect(completed.map(task => task.output)).toEqual(['7', '7', '7', '8', '8'])
+      const counter = { kind: 'path', type: 'file', path: 'counter.txt' }
+      const receipt = { ...counter, path: 'observed.txt' }
+      const readers = started.slice(1, 3).sort((a, b) => a.id.localeCompare(b.id))
+      expect(readers).toMatchObject([
+        { id: 'task-3', reads: [{ ...counter, producer: 'task-1' }] },
+        { id: 'task-4', reads: [{ ...counter, version: 1 }] },
+      ])
+      expect(new Set(readers.map(task => task.ownerId)).size).toBe(2)
+      expect(readers[0]!.writes ?? []).toEqual([])
+      expect(started[4]!.reads).toEqual([counter])
+      expect(completed[0]!.pos).toBeLessThan(started[1]!.pos)
+      expect(started[2]!.pos).toBeLessThan(completed[1]!.pos)
+      expect(completed[2]!.pos).toBeLessThan(started[3]!.pos)
+      expect(completed[3]!.pos).toBeLessThan(started[4]!.pos)
+      const expanded = revisions.find(task => task.id === 'task-3' && task.status === 'in_progress' && task.writes?.length)
+      expect(expanded).toMatchObject({ writes: [receipt], reads: [{ ...counter, producer: 'task-1' }] })
+      const writes = root.flatMap((event, pos) => event.type === 'team/resource-write' ? [{ pos, data: event.data }] : [])
+      expect(writes.map(event => event.data)).toMatchObject([
+        { taskId: 'task-1', writes: [{ resource: counter, version: 1 }] },
+        { taskId: 'task-3', writes: [{ resource: receipt, version: 1 }] },
+        { taskId: 'task-2', writes: [{ resource: counter, version: 2 }] },
+      ])
+      expect(expanded!.pos).toBeLessThan(writes[1]!.pos)
+      const scans = revisions.filter(task => task.id === 'task-5' && task.status === 'in_progress' && task.reads!.length > 1)
+      expect(scans.map(task => task.reads!.at(-1))).toEqual([
+        { kind: 'path', type: 'directory', path: '.', version: 'current' }, { ...receipt, version: 'current' },
+      ])
+      expect(completed.at(-1)!.reads).toEqual([counter])
+    } finally {
+      await rm(cwd, { recursive: true, force: true, maxRetries: 3 })
+    }
+  })
+
+  it('holds the entire patch until a conflicting writer releases and records both move endpoints', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'dsh-team-suspended-patch-'))
+    try {
+      const { stdout, parsed } = await runTeam(cwd, 'TEAM_SUSPENDED_PATCH', { maxActiveSubagents: 2 })
+      expect(stdout).toContain('TEAM_SUSPENDED_PATCH_OK')
+      expect((await readdir(cwd)).filter(name => name.endsWith('.txt'))).toEqual(['final.txt'])
+      expect(await readFile(join(cwd, 'final.txt'), 'utf8')).toBe('published\n')
+      const root = parsed.find(log => log[0]?.parentSession === undefined)!
+      const writes = root.filter(event => event.type === 'team/resource-write').map(event => event.data)
+      const resource = (path: string) => ({ kind: 'path', type: 'file', path })
+      expect(writes).toMatchObject([
+        { taskId: 'task-2', writes: [
+          { resource: resource('free.txt'), version: 1 }, { resource: resource('held.txt'), version: 1 },
+        ] },
+        { taskId: 'task-2', writes: [
+          { resource: resource('free.txt'), version: 2, deleted: true },
+          { resource: resource('final.txt'), version: 1 }, { resource: resource('held.txt'), version: 2, deleted: true },
+        ] },
+      ])
+      const waiting = root.findIndex(event => event.type === 'team/resource-wait')
+      const released = root.findIndex((event) => {
+        if (event.type !== 'team/task') return false
+        const { task } = event.data as { task: TeamTaskSnapshot }
+        return task.status === 'completed' && task.id === 'task-1'
+      })
+      expect(waiting).toBeGreaterThan(-1)
+      expect(released).toBeGreaterThan(waiting)
+      expect(root.findIndex(event => event.type === 'team/resource-write')).toBeGreaterThan(released)
+    } finally {
+      await rm(cwd, { recursive: true, force: true, maxRetries: 3 })
+    }
+  })
+
+  it('suspends an undeclared read and lends its sole execution slot to the new producer', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'dsh-team-suspended-read-'))
+    try {
+      const { stdout, parsed } = await runTeam(cwd, 'TEAM_SUSPENDED_READ', { maxActiveSubagents: 1 })
+      expect(stdout).toContain('TEAM_SUSPENDED_READ_OK')
+      expect(await readFile(join(cwd, 'input.txt'), 'utf8')).toBe('seed = 21\n')
+      expect(await readFile(join(cwd, 'output.txt'), 'utf8')).toBe('result = 42\n')
+
+      const root = parsed.find(log => log[0]?.parentSession === undefined)!
+      expect(waitEvents(root)).toMatchObject([{ sequence: 1, kind: 'schedule_review' }])
+      expect(root.findLast(event => event.type === 'team/schedule')?.data).toMatchObject({
+        schedule: { status: 'finished', limit: 1, running: 0 },
+      })
+      const tasks = root.flatMap((event, pos) => event.type === 'team/task'
+        ? [{ pos, ...(event.data as { task: TeamTaskSnapshot }).task }] : [])
+      const [reader, producer] = tasks.filter(task => task.status === 'dispatching')
+      expect(reader).toMatchObject({ id: 'task-1', writes: [{ path: 'output.txt' }] })
+      expect(reader!.reads ?? []).toEqual([])
+      expect(producer).toMatchObject({ id: 'task-2', parentTaskId: reader!.id, createdBy: reader!.ownerId })
+      expect(producer!.ownerId).not.toBe(reader!.ownerId)
+      expect(tasks.filter(task => task.status === 'dispatching')).toHaveLength(2)
+      const readerCalls = parsed.find(log => log[0]?.id === reader!.ownerId)!
+        .flatMap(event => event.type === 'tool/call' ? [(event.data as { name: string }).name] : [])
+      expect(readerCalls).toEqual(['team_task_get', 'team_task_create', 'read', 'write', 'team_task_get', 'team_task_update'])
+
+      const input = { kind: 'path', type: 'file', path: 'input.txt' }
+      const output = { ...input, path: 'output.txt' }
+      const operations = root.flatMap((event, pos) => event.type === 'team/resource-wait' || event.type === 'team/resource-write'
+        ? [{ pos, type: event.type, data: event.data }] : [])
+      expect(operations).toMatchObject([
+        { type: 'team/resource-wait', data: { request: { taskId: 'task-1', suspended: true, reads: [input] } } },
+        { type: 'team/resource-write', data: { taskId: 'task-2', writes: [{ resource: input, version: 1 }] } },
+        { type: 'team/resource-write', data: { taskId: 'task-1', writes: [{ resource: output, version: 1 }] } },
+      ])
+      const completed = tasks.filter(task => task.status === 'completed')
+      expect(completed).toMatchObject([{ id: 'task-2' }, { id: 'task-1', ownerId: reader!.ownerId, reads: [input] }])
+      const granted = tasks.find(task => task.id === 'task-1' && task.status === 'in_progress' && task.reads?.length)
+      expect(granted).toMatchObject({ ownerId: reader!.ownerId, reads: [input] })
+      expect(operations[0]!.pos).toBeLessThan(producer!.pos)
+      expect(operations[1]!.pos).toBeLessThan(completed[0]!.pos)
+      expect(completed[0]!.pos).toBeLessThan(granted!.pos)
+      expect(granted!.pos).toBeLessThan(operations[2]!.pos)
+      expect(operations[2]!.pos).toBeLessThan(completed[1]!.pos)
+    } finally {
+      await rm(cwd, { recursive: true, force: true, maxRetries: 3 })
+    }
+  })
+
   it('replans pending modules during execution and dispatches both before the original producer finishes', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'dsh-team-replan-'))
     try {
@@ -295,7 +438,9 @@ describe('dsh run with Agent Teams enabled', () => {
         await writeFile(join(cwd, 'inputs', `part-${i}.js`), `export const part = ${i + 1}\n`)
       }
       const workMs = 300
-      const { stdout, parsed } = await runTeam(cwd, 'Build the shared and independent outputs', { budgetMs, workMs, proactive })
+      const { stdout, parsed } = await runTeam(cwd, 'Build the shared and independent outputs', {
+        hold: { budgetMs, workMs, proactive },
+      })
       expect(stdout).toContain('TEAM_HOLD_OK')
       expect(await readFile(join(cwd, 'shared.js'), 'utf8')).toBe('export const shared = 7\n')
       expect(await readFile(join(cwd, 'tail.js'), 'utf8')).toBe('export const sum = 10\n')
